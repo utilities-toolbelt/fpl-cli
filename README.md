@@ -64,6 +64,20 @@ The surface is resource groups + fixed verbs (`list`, `get`, `use`, `create`).
 Most commands take an optional `[account-id]`; omit it to use the active account
 (set with `accounts use`, or the first account on your login).
 
+### At a glance
+
+```sh
+$ fpl summary
+Account 1234567890  ·  RESIDENTIAL  ·  Example
+Balance         $0.00
+Cycle           2022-06-26 → 2022-07-28   (day 15 of 32)
+Projected bill  $192.00   ·  bill-to-date $90.00   ·  ~$6.00/day
+Projected use   1280 kWh  ·  600 kWh so far        ·  ~40 kWh/day
+```
+
+`fpl summary [account-id]` is the daily-driver dashboard — balance, bill cycle,
+and projected bill/usage in one call. `--json` emits a structured payload.
+
 ### Accounts & profile
 
 ```sh
