@@ -212,7 +212,7 @@ Or install the `fpl-cli` plugin from
 command.
 
 **Claude Desktop.** Download `fpl-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/fpl-cli/releases/latest) and open it.
+[latest release](https://github.com/utilities-toolbelt/fpl-cli/releases/latest) and open it.
 It asks for your FPL username and password, keeps them in Claude Desktop's secure
 store, and passes them to the bundled `fpl` as `$FPL_USERNAME` and `$FPL_PASSWORD`.
 
