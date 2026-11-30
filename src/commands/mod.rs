@@ -66,7 +66,7 @@ pub fn info(_ctx: &Ctx) -> Result<(), AppError> {
     let info = CliInfo::new(
         "fpl",
         env!("CARGO_PKG_VERSION"),
-        "https://github.com/piekstra/fpl-cli",
+        "https://github.com/utilities-toolbelt/fpl-cli",
         AuthInfo {
             required: true,
             method: "password".into(),
