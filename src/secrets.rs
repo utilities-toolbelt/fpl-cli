@@ -2,4 +2,4 @@
 //! keychain storage, `--stdin`/`--from-env` ingestion, redacting
 //! zeroize-on-drop `Secret`.
 
-pub use pk_cli_secrets::{read_from_env, read_stdin, CredentialStore, Secret};
+pub use pk_cli_secrets::{read_from_env, read_stdin, Secret};

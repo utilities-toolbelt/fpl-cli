@@ -24,7 +24,7 @@ cargo build --release
 - **No secrets, tokens, account numbers, addresses, or other personal data** in
   code, tests, fixtures, commits, or issue attachments. The example account
   number `1234567890` is a placeholder — use it. CI runs `gitleaks`.
-- Passwords belong in the OS keychain only. Never print, log, or serialize a
+- Passwords belong in the OS keychain, or the vault encrypted under a key held there. Never print, log, or serialize a
   credential; wrap sensitive strings in `secrets::Secret`.
 - Keep parsing **best-effort**. FPL's response shapes drift and vary by account
   type; a missing field should degrade gracefully (fall back to `--json`), not

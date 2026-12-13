@@ -16,6 +16,14 @@ categories = ["command-line-utilities"]
 name = "fpl"
 path = "src/main.rs"
 
+[features]
+# The black-box tests' keychain in files, and their own portal. Never in a release.
+test-keys = []
+
+[[test]]
+name = "sign_in"
+required-features = ["test-keys"]
+
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +43,8 @@ base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "cookies", "rustls-tls"] }
 
 [dev-dependencies]
+tempfile = "3"
+assert_cmd = "2"
 # The MCP profile's conformance checks, for the tests only.
 pk-cli-mcp = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["test-util"] }
 

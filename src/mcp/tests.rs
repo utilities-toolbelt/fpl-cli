@@ -9,6 +9,7 @@ use pk_cli_mcp::conformance::{assert_conforms, assert_fits, call, definitions_si
 use serde_json::json;
 
 use super::*;
+use pk_cli_auth::password_guard::Why;
 
 fn fixture(raw: &str) -> Value {
     serde_json::from_str(raw).expect("fixture parses")
@@ -94,7 +95,7 @@ fn tools_over(
     default_account: Option<&str>,
 ) -> UtilityTools<FplSource<Fixtures>> {
     portal.default_account = default_account.map(str::to_string);
-    with_source(FplSource { portal }, false)
+    with_source(FplSource { portal }, false, None)
 }
 
 fn ok(t: &UtilityTools<FplSource<Fixtures>>, tool: &str, args: Value) -> Value {
@@ -307,7 +308,7 @@ fn a_password_in_the_environment_points_at_where_it_is_set() {
         }
     }
     let text = call(
-        &with_source(FplSource { portal: Refusing }, true),
+        &with_source(FplSource { portal: Refusing }, true, None),
         "fpl_usage",
         json!({}),
     )
@@ -319,14 +320,14 @@ fn a_password_in_the_environment_points_at_where_it_is_set() {
     assert!(!text.contains("fpl auth login"), "{text}");
 
     let text = call(
-        &with_source(FplSource { portal: Refusing }, false),
+        &with_source(FplSource { portal: Refusing }, false, None),
         "fpl_usage",
         json!({}),
     )
     .text()
     .to_string();
     assert!(!text.contains("fpl init"), "{text}");
-    assert!(text.contains("`fpl auth login`"), "{text}");
+    assert!(text.contains("`fpl auth login --profile <NAME>`"), "{text}")
 }
 
 mod sign_in {
@@ -338,10 +339,13 @@ mod sign_in {
     fn login_with<'a>(
         calls: &'a Cell<u32>,
         answer: impl Fn(&str) -> Result<&'static str, AppError> + 'a,
-    ) -> impl Fn(&Secret) -> Result<&'static str, AppError> + 'a {
+    ) -> impl Fn(&Secret) -> Result<&'static str, Unsigned> + 'a {
         move |password| {
             calls.set(calls.get() + 1);
-            answer(password.expose())
+            answer(password.expose()).map_err(|e| match e {
+                AppError::Auth(_) => Unsigned::because(Why::Refused, e),
+                other => Unsigned::untried(other),
+            })
         }
     }
 
@@ -489,80 +493,35 @@ fn a_bad_argument_reaches_no_portal() {
     assert!(calls.borrow().is_empty());
 }
 
-/// A keychain that counts its reads and holds one password for any account.
-struct StubKeychain {
-    password: Option<&'static str>,
-    reads: std::cell::Cell<u32>,
-}
-
-impl StubKeychain {
-    fn holding(password: Option<&'static str>) -> Self {
-        Self {
-            password,
-            reads: std::cell::Cell::new(0),
-        }
+/// The extension's password comes from its variable alone: an empty or missing one is a
+/// credential problem, which no tool argument can fix.
+#[test]
+fn the_environment_password_is_the_only_one_read() {
+    std::env::set_var("FPL_TEST_PASSWORD_SET", "from-env");
+    assert_eq!(
+        resolve_password("FPL_TEST_PASSWORD_SET").unwrap().expose(),
+        "from-env"
+    );
+    std::env::set_var("FPL_TEST_PASSWORD_EMPTY", "");
+    for var in ["FPL_TEST_PASSWORD_EMPTY", "FPL_TEST_PASSWORD_UNSET"] {
+        let err = resolve_password(var).err().unwrap();
+        assert!(matches!(err, AppError::Auth(_)), "{err:?}");
+        assert!(err.to_string().contains(var), "{err}");
     }
 }
 
-impl KeychainRead for StubKeychain {
-    fn service(&self) -> &str {
-        "stub"
-    }
-
-    fn get(&self, _account: &str) -> Result<Option<Secret>, AppError> {
-        self.reads.set(self.reads.get() + 1);
-        Ok(self.password.map(Secret::new))
-    }
-}
-
-// Each test names its own variable: the tests share one process's environment.
-
+/// The server's first answer says whose login it acts for.
 #[test]
-fn the_environment_password_comes_before_the_keychain() {
-    const VAR: &str = "FPL_TEST_PASSWORD_SET";
-    std::env::set_var(VAR, "from-env");
-    let keychain = StubKeychain::holding(Some("stored"));
-    let password = resolve_password(&keychain, VAR, "user").unwrap();
-    assert_eq!(password.expose(), "from-env");
-    assert_eq!(keychain.reads.get(), 0);
-}
-
-#[test]
-fn an_empty_environment_password_is_an_error_not_a_keychain_read() {
-    const VAR: &str = "FPL_TEST_PASSWORD_EMPTY";
-    std::env::set_var(VAR, "");
-    let keychain = StubKeychain::holding(Some("stored"));
-    let err = resolve_password(&keychain, VAR, "user").err().unwrap();
-    assert!(err.to_string().contains(VAR), "{err}");
-    // A credential problem, which no tool argument can fix.
-    assert!(matches!(err, AppError::Auth(_)), "{err:?}");
-    assert_eq!(keychain.reads.get(), 0);
-}
-
-#[test]
-fn an_unset_environment_password_falls_to_the_keychain_and_nothing_stored_says_so() {
-    let var = "FPL_TEST_PASSWORD_UNSET";
-    let stored = resolve_password(&StubKeychain::holding(Some("stored")), var, "user").unwrap();
-    assert_eq!(stored.expose(), "stored");
-    let err = resolve_password(&StubKeychain::holding(None), var, "user")
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("no stored password"), "{err}");
-}
-
-#[test]
-fn the_flag_wins_over_the_config_and_no_username_is_an_auth_error() {
-    let never = || -> Result<Config, AppError> { panic!("the config was read") };
-    assert_eq!(username_from(Some("flag"), never).unwrap(), "flag");
-    let configured = || {
-        Ok(Config {
-            username: Some("configured".into()),
-            ..Config::default()
-        })
-    };
-    assert_eq!(username_from(None, configured).unwrap(), "configured");
-    let err = username_from(None, || Ok(Config::default())).unwrap_err();
-    assert!(matches!(err, AppError::Auth(_)), "{err:?}");
+fn the_instructions_name_the_login() {
+    let t = with_source(
+        FplSource {
+            portal: Fixtures::new(),
+        },
+        true,
+        Some("These tools act for the FPL login a@example.com.".into()),
+    );
+    let text = pk_cli_mcp::instructions(&t);
+    assert!(text.contains("a@example.com"), "{text}");
 }
 
 /// Every identity-bearing value in the fixtures is a placeholder.

@@ -9,13 +9,11 @@ pub mod bills;
 pub mod config;
 pub mod documents;
 pub mod history;
-pub mod init;
 pub mod lookup;
 pub mod meter;
 pub mod outages;
 pub mod payments;
 pub mod profile;
-pub mod set_credential;
 pub mod summary;
 pub mod update;
 pub mod usage;
@@ -24,44 +22,17 @@ use std::io::{IsTerminal, Write};
 
 use serde_json::Value;
 
+use crate::account::Account;
 use crate::cli::Cli;
 use crate::client::Fpl;
-use crate::config::Config;
 use crate::error::AppError;
-use crate::secrets::CredentialStore;
 
-/// Family keychain service name (SPEC v1: `piekstra.<bin>`).
-pub const SERVICE: &str = "piekstra.fpl";
 /// Pre-cli-common service name; entries are migrated on first read.
 pub const LEGACY_SERVICE: &str = "fpl-cli";
 
-/// Read a stored password, transparently migrating a legacy-service entry to
-/// the family service name on first use.
-pub fn get_credential_migrating(
-    username: &str,
-) -> Result<Option<crate::secrets::Secret>, AppError> {
-    let store = CredentialStore::new(SERVICE);
-    if let Some(s) = store.get(username)? {
-        return Ok(Some(s));
-    }
-    let legacy = CredentialStore::new(LEGACY_SERVICE);
-    if let Some(s) = legacy.get(username)? {
-        store.set(username, &s)?;
-        let _ = legacy.delete(username);
-        return Ok(Some(s));
-    }
-    Ok(None)
-}
-
-/// Delete a stored password from both the family and legacy service names.
-pub fn delete_credential(username: &str) -> Result<bool, AppError> {
-    let a = CredentialStore::new(SERVICE).delete(username)?;
-    let b = CredentialStore::new(LEGACY_SERVICE).delete(username)?;
-    Ok(a || b)
-}
-
 /// `fpl info` — cli-info/v1 capability discovery.
 pub fn info(_ctx: &Ctx) -> Result<(), AppError> {
+    let environment = crate::mcp::environment_login()?;
     use pk_cli_core::info::{AuthInfo, CliInfo};
     let info = CliInfo::new(
         "fpl",
@@ -70,9 +41,10 @@ pub fn info(_ctx: &Ctx) -> Result<(), AppError> {
         AuthInfo {
             required: true,
             method: "password".into(),
-            login_hint: Some("fpl auth login".into()),
+            login_hint: Some("fpl auth login --profile <NAME>".into()),
         },
         &[
+            "profiles",
             "summary",
             "accounts",
             "bills",
@@ -88,44 +60,32 @@ pub fn info(_ctx: &Ctx) -> Result<(), AppError> {
         ],
     )
     .with_profiles(&[pk_cli_utility::PROFILE, pk_cli_documents::PROFILE]);
-    crate::output::json(&serde_json::to_value(&info).unwrap_or_default());
+    let mut v = serde_json::to_value(&info).unwrap_or_default();
+    // Whom `fpl mcp` without `--profile` acts for: the extension's login.
+    if let Some(username) = environment {
+        v["mcp_environment_login"] = username.into();
+    }
+    crate::output::json(&v);
     Ok(())
 }
 
 /// Per-invocation context threaded to every command handler.
 pub struct Ctx<'a> {
     pub cli: &'a Cli,
-    pub cfg: &'a Config,
+    /// The login of `--profile`, for a command that touches the account.
+    pub account: Option<&'a Account<'a>>,
 }
 
 impl Ctx<'_> {
-    pub fn resolve_username(&self) -> Result<String, AppError> {
-        if let Some(u) = self.cli.username.clone().filter(|s| !s.is_empty()) {
-            return Ok(u);
-        }
-        if let Some(u) = self.cfg.username.clone().filter(|s| !s.is_empty()) {
-            return Ok(u);
-        }
-        Err(AppError::Auth(
-            "no FPL username configured — run `fpl init` (or pass --username / set $FPL_USERNAME)"
-                .into(),
-        ))
+    /// The login of `--profile`: `main` gives one to every command that needs it.
+    pub fn account(&self) -> &Account<'_> {
+        self.account
+            .expect("a command that touches the account runs as a profile")
     }
 
-    /// Open an authenticated session. Runtime secrets come only from the
-    /// keychain; `fpl init` / `fpl set-credential` are how they get there.
+    /// Sign in with the profile's stored password.
     pub fn connect(&self) -> Result<Fpl, AppError> {
-        let username = self.resolve_username()?;
-        let secret = get_credential_migrating(&username)?.ok_or_else(|| {
-            AppError::Auth(format!(
-                "no stored password for {username:?} — run `fpl init` or \
-                 `fpl set-credential --stdin`"
-            ))
-        })?;
-        if self.cli.verbose && !self.cli.quiet {
-            eprintln!("logging in to FPL as {username}");
-        }
-        Fpl::login(&username, &secret)
+        self.account().connect()
     }
 
     /// Resolve the account to act on: explicit positional, then global
@@ -137,7 +97,7 @@ impl Ctx<'_> {
         if let Some(a) = self.cli.account.clone().filter(|s| !s.is_empty()) {
             return Ok(a);
         }
-        if let Some(a) = self.cfg.account.clone().filter(|s| !s.is_empty()) {
+        if let Some(a) = self.account.and_then(|a| a.active.clone()) {
             return Ok(a);
         }
         let list = fpl.accounts()?;

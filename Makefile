@@ -20,10 +20,11 @@ release:
 	@$(SIGN)
 
 test:
-	$(CARGO) test --all
+	$(CARGO) test --all --features test-keys
 
 lint:
-	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy --all-targets --features test-keys -- -D warnings
+	$(CARGO) clippy -- -D warnings
 
 fmt:
 	$(CARGO) fmt --all
@@ -52,10 +53,15 @@ deps:
 	$(CARGO) fetch
 
 # Cheap sanity checks needing no config or network: version + top-level help.
+# `test-keys` keeps secrets in files and points the client at a test portal; a plain
+# build has none of that.
+smoke: export XDG_CONFIG_HOME = $(CURDIR)/target/smoke
 smoke: release
+	@! grep -aq FPL_TEST_KEYS target/release/$(BIN)
+	@! grep -aq FPL_TEST_PORTAL target/release/$(BIN)
 	./target/release/$(BIN) --version
 	./target/release/$(BIN) --help >/dev/null
-	@for grp in init set-credential auth config accounts bills payments usage history profile meter alerts lookup outages api update mcp; do \
+	@for grp in init set-credential auth profiles config accounts bills payments usage history profile meter alerts lookup outages api update mcp; do \
 		./target/release/$(BIN) $$grp --help >/dev/null || exit 1; \
 	done
 	./target/release/$(BIN) mcp --list-tools > /dev/null
