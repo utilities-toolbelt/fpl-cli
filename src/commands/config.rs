@@ -15,7 +15,26 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCommand) -> Result<(), AppError> {
             Ok(())
         }
         ConfigCommand::Show => {
-            let v = serde_json::to_value(Config::load()?).unwrap_or_default();
+            let cfg = Config::load()?;
+            let v = match ctx
+                .cli
+                .profile
+                .profile
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+            {
+                // The profile's effective settings, as the commands read them.
+                Some(_) => {
+                    let name = ctx.cli.profile.require(&cfg.profiles, crate::BIN)?;
+                    let stored = cfg.profiles.stored(&name)?;
+                    serde_json::json!({
+                        "profile": name.as_str(),
+                        "username": cfg.username(&stored)?,
+                        "account": cfg.account(&stored)?,
+                    })
+                }
+                None => serde_json::to_value(&cfg).unwrap_or_default(),
+            };
             output::emit(ctx.cli.json, &v, output::render);
             Ok(())
         }

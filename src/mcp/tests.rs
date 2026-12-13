@@ -334,23 +334,32 @@ mod sign_in {
     use std::cell::Cell;
 
     use super::*;
+    use crate::environment::tests::Memory;
+
+    const NOW: u64 = 1_800_000_000;
+    /// The shared rule's pause after a try whose outcome is unknown.
+    const PAUSE: u64 = 15 * 60;
 
     /// A login that counts its calls and answers as told.
     fn login_with<'a>(
         calls: &'a Cell<u32>,
-        answer: impl Fn(&str) -> Result<&'static str, AppError> + 'a,
+        answer: impl Fn(&str) -> Result<&'static str, Unsigned> + 'a,
     ) -> impl Fn(&Secret) -> Result<&'static str, Unsigned> + 'a {
         move |password| {
             calls.set(calls.get() + 1);
-            answer(password.expose()).map_err(|e| match e {
-                AppError::Auth(_) => Unsigned::because(Why::Refused, e),
-                other => Unsigned::untried(other),
-            })
+            answer(password.expose())
         }
     }
 
-    fn refuse(_: &str) -> Result<&'static str, AppError> {
-        Err(AppError::Auth("FPL rejected the password.".into()))
+    fn refuse(_: &str) -> Result<&'static str, Unsigned> {
+        Err(Unsigned::because(
+            Why::Refused,
+            AppError::Auth("FPL rejected the password.".into()),
+        ))
+    }
+
+    fn ok(_: &str) -> Result<&'static str, Unsigned> {
+        Ok("session")
     }
 
     fn stored(value: &'static str) -> impl Fn() -> Result<Secret, AppError> {
@@ -363,81 +372,138 @@ mod sign_in {
 
     #[test]
     fn a_refused_password_is_not_sent_again_and_a_different_one_is() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
         let login = login_with(&calls, refuse);
-        assert!(state.read("user", stored("old"), &login, read_ok).is_err());
+        assert!(state
+            .read(&kept, NOW, "user", stored("old"), &login, read_ok)
+            .is_err());
         let again = state
-            .read("user", stored("old"), &login, read_ok)
+            .read(&kept, NOW + 1, "user", stored("old"), &login, read_ok)
             .unwrap_err();
         assert_eq!(calls.get(), 1, "the refused password went out again");
+        assert_eq!(again.reason(), Some(pk_cli_core::Reason::PasswordRefused));
         assert!(again.to_string().contains("not sent again"), "{again}");
 
-        let login = login_with(&calls, |_| Ok("session"));
-        assert_eq!(
-            state.read("user", stored("new"), &login, read_ok).unwrap(),
-            7
-        );
+        let login = login_with(&calls, ok);
+        let read = state.read(&kept, NOW + 2, "user", stored("new"), &login, read_ok);
+        assert_eq!(read.unwrap(), 7);
+        assert_eq!(calls.get(), 2);
+    }
+
+    /// Claude Desktop starts a new server at each launch: the refusal is kept.
+    #[test]
+    fn a_refusal_outlives_the_server() {
+        let (calls, kept) = (Cell::new(0), Memory::default());
+        let login = login_with(&calls, refuse);
+        let mut first = SignIn::default();
+        assert!(first
+            .read(&kept, NOW, "user", stored("old"), &login, read_ok)
+            .is_err());
+        let mut restarted = SignIn::<&'static str>::default();
+        assert!(restarted
+            .read(&kept, NOW + 3600, "user", stored("old"), &login, read_ok)
+            .is_err());
+        assert_eq!(calls.get(), 1);
+    }
+
+    /// A send whose outcome is unknown follows the shared rule: once more after the pause.
+    #[test]
+    fn an_unknown_outcome_is_sent_once_more_after_the_pause() {
+        let (calls, kept) = (Cell::new(0), Memory::default());
+        let mut state = SignIn::default();
+        let lost = login_with(&calls, |_| {
+            Err(Unsigned::because(
+                Why::OutcomeUnknown,
+                AppError::Upstream("the connection was reset".into()),
+            ))
+        });
+        assert!(state
+            .read(&kept, NOW, "user", stored("p"), &lost, read_ok)
+            .is_err());
+        assert!(state
+            .read(&kept, NOW + 1, "user", stored("p"), &lost, read_ok)
+            .is_err());
+        assert_eq!(calls.get(), 1, "sent again before the pause");
+        let login = login_with(&calls, ok);
+        let read = state.read(&kept, NOW + PAUSE + 1, "user", stored("p"), &login, read_ok);
+        assert_eq!(read.unwrap(), 7);
         assert_eq!(calls.get(), 2);
     }
 
     #[test]
     fn the_same_password_under_a_new_username_is_sent_once() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
         let login = login_with(&calls, refuse);
-        assert!(state
-            .read("mistyped", stored("p"), &login, read_ok)
-            .is_err());
-        assert!(state
-            .read("mistyped", stored("p"), &login, read_ok)
-            .is_err());
+        for _ in 0..2 {
+            assert!(state
+                .read(&kept, NOW, "mistyped", stored("p"), &login, read_ok)
+                .is_err());
+        }
         assert_eq!(calls.get(), 1);
 
-        let login = login_with(&calls, |_| Ok("session"));
-        assert_eq!(
-            state.read("right", stored("p"), &login, read_ok).unwrap(),
-            7
-        );
+        let login = login_with(&calls, ok);
+        let read = state.read(&kept, NOW, "right", stored("p"), &login, read_ok);
+        assert_eq!(read.unwrap(), 7);
         assert_eq!(calls.get(), 2);
     }
 
     #[test]
     fn a_changed_username_does_not_reuse_the_kept_session() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let login = login_with(&calls, |_| Ok("session"));
-        state.read("first", stored("p"), &login, read_ok).unwrap();
-        state.read("first", stored("p"), &login, read_ok).unwrap();
+        let login = login_with(&calls, ok);
+        state
+            .read(&kept, NOW, "first", stored("p"), &login, read_ok)
+            .unwrap();
+        state
+            .read(&kept, NOW, "first", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 1);
-        state.read("second", stored("p"), &login, read_ok).unwrap();
+        state
+            .read(&kept, NOW, "second", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 2);
 
         // A switch that fails leaves no session of the old login behind.
         let login = login_with(&calls, refuse);
-        assert!(state.read("third", stored("p"), &login, read_ok).is_err());
-        let login = login_with(&calls, |_| Ok("session"));
-        state.read("second", stored("p"), &login, read_ok).unwrap();
+        assert!(state
+            .read(&kept, NOW, "third", stored("p"), &login, read_ok)
+            .is_err());
+        let login = login_with(&calls, ok);
+        state
+            .read(&kept, NOW, "second", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 4);
     }
 
     #[test]
     fn fpl_being_down_is_not_a_refusal() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let down = login_with(&calls, |_| Err(AppError::Upstream("HTTP 503".into())));
-        assert!(state.read("user", stored("same"), &down, read_ok).is_err());
-        assert!(state.read("user", stored("same"), &down, read_ok).is_err());
+        let down = login_with(&calls, |_| {
+            Err(Unsigned::untried(AppError::Upstream("HTTP 503".into())))
+        });
+        for _ in 0..2 {
+            assert!(state
+                .read(&kept, NOW, "user", stored("same"), &down, read_ok)
+                .is_err());
+        }
         assert_eq!(calls.get(), 2, "an outage must not stop the next try");
     }
 
     #[test]
     fn a_session_is_kept_and_signs_in_once_more_when_it_lapses() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let login = login_with(&calls, |_| Ok("session"));
-        state.read("user", stored("p"), &login, read_ok).unwrap();
-        state.read("user", stored("p"), &login, read_ok).unwrap();
+        let login = login_with(&calls, ok);
+        state
+            .read(&kept, NOW, "user", stored("p"), &login, read_ok)
+            .unwrap();
+        state
+            .read(&kept, NOW, "user", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 1, "the session should have been kept");
 
         let reads = Cell::new(0);
@@ -449,28 +515,24 @@ mod sign_in {
                 Ok(7)
             }
         };
-        assert_eq!(
-            state
-                .read("user", stored("p"), &login, lapsed_once)
-                .unwrap(),
-            7
-        );
+        let read = state.read(&kept, NOW, "user", stored("p"), &login, lapsed_once);
+        assert_eq!(read.unwrap(), 7);
         assert_eq!(calls.get(), 2);
         assert_eq!(reads.get(), 2);
     }
 
     #[test]
     fn a_session_refused_twice_does_not_loop() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let login = login_with(&calls, |_| Ok("session"));
+        let login = login_with(&calls, ok);
         let reads = Cell::new(0);
         let always_lapsed = |_: &&'static str| -> Result<u32, AppError> {
             reads.set(reads.get() + 1);
             Err(AppError::Auth("session expired".into()))
         };
         assert!(state
-            .read("user", stored("p"), &login, always_lapsed)
+            .read(&kept, NOW, "user", stored("p"), &login, always_lapsed)
             .is_err());
         assert_eq!(calls.get(), 2);
         assert_eq!(reads.get(), 2);

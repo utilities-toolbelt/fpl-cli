@@ -32,7 +32,8 @@ pub const LEGACY_SERVICE: &str = "fpl-cli";
 
 /// `fpl info` — cli-info/v1 capability discovery.
 pub fn info(_ctx: &Ctx) -> Result<(), AppError> {
-    let environment = crate::mcp::environment_login()?;
+    // `info` is a static document: a config that does not read leaves the field out.
+    let environment = crate::mcp::environment_login().ok().flatten();
     use pk_cli_core::info::{AuthInfo, CliInfo};
     let info = CliInfo::new(
         "fpl",
@@ -61,7 +62,8 @@ pub fn info(_ctx: &Ctx) -> Result<(), AppError> {
     )
     .with_profiles(&[pk_cli_utility::PROFILE, pk_cli_documents::PROFILE]);
     let mut v = serde_json::to_value(&info).unwrap_or_default();
-    // Whom `fpl mcp` without `--profile` acts for: the extension's login.
+    // Whom `fpl mcp` without `--profile` acts for: the extension's login. An addition
+    // to cli-info/v1, present only then (README, "Claude Desktop").
     if let Some(username) = environment {
         v["mcp_environment_login"] = username.into();
     }

@@ -51,13 +51,14 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// First-time setup: verify credentials and store them in the keychain.
+    /// First-time setup: the same as `fpl auth login`.
     ///
     /// Flag-driven and fully scriptable. Supply the password via
     /// `--password-stdin` or `--password-from-env`; there is no password flag.
     Init(InitArgs),
 
-    /// Write a single credential to the keychain (rotation / headless setup).
+    /// Store the profile's password without signing in (rotation / headless setup): in its
+    /// keychain item for the adopted profile, in the vault for any other.
     ///
     /// Reads the secret from `--stdin` or `--from-env <VAR>` (exactly one).
     /// Refuses to replace an existing entry unless `--overwrite` is given.
@@ -71,7 +72,7 @@ pub enum Command {
     #[command(subcommand)]
     Profiles(ProfilesCommand),
 
-    /// Non-secret settings: default username and active account.
+    /// Non-secret settings: each profile's username and active account, with `--profile`.
     #[command(subcommand)]
     Config(ConfigCommand),
 
@@ -203,7 +204,7 @@ pub struct SetCredentialArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCommand {
-    /// Verify credentials and store them in the keychain (same as `fpl init`).
+    /// Store a password with the try it gets, for `--profile` (also `fpl init`).
     Login(InitArgs),
     /// Write a single credential to the keychain (rotation / headless setup).
     SetCredential(SetCredentialArgs),
@@ -237,7 +238,8 @@ pub enum AuthCommand {
 pub enum ConfigCommand {
     /// Print the resolved config file path.
     Path,
-    /// Show the effective configuration.
+    /// Show the config: the whole file, every profile's settings included; with
+    /// `--profile`, that profile's username and active account.
     Show,
     /// Set a key of the profile's settings: `username` or `account`.
     Set { key: String, value: String },

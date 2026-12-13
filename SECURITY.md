@@ -27,8 +27,9 @@ core security concern:
 - **A refused password is not sent again.** What came of each try is kept beside the
   password, so a password FPL refused, or an account it locked, stops every later command
   until a person stores another password or confirms one more try (`fpl auth retry`).
-- **Ingress.** Getting the password into the keychain is a setup-time step:
-  `fpl init` / `fpl set-credential` read it from stdin (`--stdin` /
+- **Ingress.** Getting the password into the store (keychain item or vault) is a
+  setup-time step: `fpl auth login` (also `fpl init`) / `fpl set-credential` read it
+  from stdin (`--stdin` /
   `--password-stdin`) or a named env var (`--from-env` / `--password-from-env`).
   There is deliberately **no `--password=<value>` flag** — flag values leak into
   `ps`, shell history, and pasted transcripts.
@@ -60,9 +61,16 @@ never prompts; a missing or refused password is an error asking the user to run
 `fpl auth login --profile <NAME>` in a terminal.
 
 Without `--profile`, and only while no profile exists, it uses `$FPL_USERNAME` and
-`$FPL_PASSWORD` and reads nothing stored. Its first answer, and `fpl info`, name that
-login. A password FPL refused is not sent again until the server restarts. With any
-profile there, `fpl mcp` without `--profile` is exit 2 and lists them.
+`$FPL_PASSWORD`. Its first answer, and `fpl info`, name that login. What came of the
+password's last try is kept in the vault entry `environment-login`: the username, an
+HMAC-SHA256 of the password under a random key kept in the same entry, and the record,
+all encrypted under the vault's key; never the password or a plain hash of it. So a
+password FPL refused is not sent again, also after Claude Desktop restarts the server,
+until the username or password changes or `fpl auth retry` clears the record. Keeping
+that record reads the vault's key, so the first tool call can raise a keychain dialog
+for the extension's `fpl`. Once a profile exists the entry is unused, and `fpl profiles
+leftovers` lists it. With any profile there, `fpl mcp` without `--profile` is exit 2
+and lists them.
 
 The Claude Desktop extension (`.mcpb`) has a profile field, and holds the username and
 password in Claude Desktop's secure store (`user_config`, the password `sensitive`). It

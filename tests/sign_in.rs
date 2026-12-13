@@ -264,6 +264,21 @@ fn the_adopted_password_stays_where_the_release_before_finds_it() {
         Some(("me@example.com".into(), "dummy-one".into()))
     );
     assert_eq!(home.item("me@example.com").as_deref(), Some("dummy-one"));
+    let shown = home
+        .fpl(&["--profile", "home", "--json", "config", "show"])
+        .success();
+    let v: Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert_eq!(
+        v,
+        json!({"profile": "home", "username": "me@example.com", "account": "1234567890"})
+    );
+    let shown = home.fpl(&["--json", "config", "show"]).success();
+    let v: Value = serde_json::from_slice(&shown.get_output().stdout).unwrap();
+    assert!(v["profiles"]["home"].is_object(), "{v}");
+    // `info` is a static document, also over a config that does not read.
+    std::fs::write(home.path("fpl-cli/config.json"), "{not json").unwrap();
+    home.fpl(&["info"]).success();
+    std::fs::write(home.path("fpl-cli/config.json"), v.to_string()).unwrap();
     let said = text(
         &home
             .fpl(&[
@@ -464,4 +479,75 @@ fn the_extension_login_is_used_only_while_there_is_no_profile() {
     assert!(info["mcp_environment_login"].is_null());
     home.fpl_with(&["mcp", "--list-tools", "--profile", "home"], "", &env)
         .success();
+}
+
+/// One `fpl mcp` server in the extension's mode, as Claude Desktop starts one at each
+/// launch: it calls `fpl_balance` once and ends. The tool's text.
+fn extension_call(home: &Home) -> String {
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "fpl_balance", "arguments": {}}}),
+    ];
+    let stdin: String = requests.iter().map(|r| format!("{r}\n")).collect();
+    let env = [
+        ("FPL_USERNAME", "ext@example.com"),
+        ("FPL_PASSWORD", "dummy-ext"),
+    ];
+    let out = home.fpl_with(&["mcp"], &stdin, &env);
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+    let call = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|m| m["id"] == 2)
+        .unwrap_or_else(|| panic!("no answer to the call: {stdout}"));
+    call["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Claude Desktop starts a new server at each launch: a refusal of the extension's
+/// password is kept in the vault, so no new server sends it again. `auth status` shows
+/// it and `auth retry` lets the next server send it once more.
+#[test]
+fn the_extension_password_is_not_sent_again_after_a_restart() {
+    let portal = Portal::start(Answer::Wrong);
+    let home = Home::before_profiles(&portal);
+    std::fs::remove_file(home.path("fpl-cli/config.json")).unwrap();
+    for _ in 0..3 {
+        extension_call(&home);
+    }
+    assert_eq!(portal.sent(), 1);
+    assert_eq!(
+        portal.last(),
+        Some(("ext@example.com".into(), "dummy-ext".into()))
+    );
+    let said = extension_call(&home);
+    assert!(said.contains("not sent again"), "{said}");
+    assert!(said.contains("profiles adopt"), "{said}");
+
+    let status = home.fpl(&["--json", "auth", "status"]).success();
+    let v: Value = serde_json::from_slice(&status.get_output().stdout).unwrap();
+    assert_eq!(v["environment_login"]["username"], "ext@example.com");
+    assert_eq!(
+        v["environment_login"]["password_block"]["reason"],
+        "password_refused"
+    );
+    let vault = std::fs::read_dir(home.path("fpl/vault")).unwrap();
+    for entry in vault.flatten() {
+        let text = std::fs::read(entry.path()).unwrap();
+        assert!(!String::from_utf8_lossy(&text).contains("dummy-ext"));
+    }
+
+    home.fpl(&["auth", "retry", "--force"]).success();
+    portal.answers(Answer::Session);
+    extension_call(&home);
+    assert_eq!(portal.sent(), 2);
+    let status = home.fpl(&["--json", "auth", "status"]).success();
+    let v: Value = serde_json::from_slice(&status.get_output().stdout).unwrap();
+    assert!(v["environment_login"]["password_block"].is_null(), "{v}");
 }

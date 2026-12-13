@@ -793,6 +793,8 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "clap_complete",
+ "getrandom 0.4.3",
+ "hmac",
  "pk-cli-auth",
  "pk-cli-config",
  "pk-cli-core",
@@ -804,6 +806,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
 ]
 

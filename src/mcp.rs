@@ -5,10 +5,12 @@
 //! in `output.rs`. Tests put fixtures behind [`Portal`], so nothing here needs a
 //! login to test.
 //!
-//! The server signs in as the commands do, with the stored password, and keeps
-//! the session while it runs. It reads the credential and never writes one: a
-//! password still under the legacy keychain service stays there rather than
-//! being migrated, because an MCP server must not change the keychain.
+//! The server signs in as the commands do, once, and keeps the session while it runs.
+//! With `--profile` it uses that profile's stored password, and keeps what came of each
+//! try beside it. Without, and only while no profile exists, it uses the extension's
+//! `$FPL_USERNAME` and `$FPL_PASSWORD`, and keeps what came of each try in the vault
+//! ([`environment`]). Either way a password FPL refused is not sent again, also after a
+//! restart, until a person acts.
 //!
 //! The commands' mappers are best-effort, for a person who can see the raw
 //! payload. A tool's answer goes to a model as fact, so here an answer FPL did
@@ -30,6 +32,7 @@ use crate::cli::Cli;
 use crate::client::{AccountSummary, Fpl};
 use crate::config::Config;
 use crate::credentials::Store;
+use crate::environment::{self, Kept};
 use crate::error::AppError;
 use crate::output;
 use crate::secrets::Secret;
@@ -100,14 +103,17 @@ fn with_source<P: Portal>(
     let mut server = Server::new("fpl", env!("CARGO_PKG_VERSION"), "FPL", "fpl")
         .instructions(about)
         .with_profiles();
-    // The keychain is not read while the variable is set, and a Claude Desktop
-    // extension bundles its binary, so `fpl auth login` would fix nothing.
+    // The password is the extension's, and a Claude Desktop extension bundles its
+    // binary, so `fpl auth login` would fix nothing.
     if password_in_env {
         server = server.hosted(
             "through the open-source `fpl` tool; the password stays on the user's machine, in \
              the settings of the program that started this server",
             "ask the user to update the FPL password where it is set: for the Claude Desktop \
-             extension, in its settings; otherwise $FPL_PASSWORD",
+             extension, in its settings; otherwise $FPL_PASSWORD. A password FPL refused is \
+             not sent again, also after a restart, until it changes or the user runs `fpl auth \
+             retry`. Better, the user adopts an fpl profile (`fpl profiles adopt <NAME>`) and \
+             puts its name in the extension's profile field",
         );
     }
     UtilityTools::new(server, source).metering("electricity use")
@@ -127,7 +133,8 @@ pub trait Portal {
 pub enum Login {
     /// The login of an fpl profile, the one `--profile` names, also after a rename.
     Profile(Pinned),
-    /// The extension's: `$FPL_USERNAME` with `$FPL_PASSWORD`. Nothing stored is read.
+    /// The extension's: `$FPL_USERNAME` with `$FPL_PASSWORD`. Only what came of the
+    /// password's last try is stored ([`environment`]).
     Environment(String),
 }
 
@@ -136,28 +143,22 @@ pub struct LivePortal {
     login: Login,
     /// `--account`.
     account: Option<String>,
-    /// The extension's login: its session, and a password FPL refused.
+    /// The extension's login: its session.
     state: Mutex<SignIn<Fpl>>,
     /// A profile's session, with the profile's storage name.
     session: Mutex<Option<(String, Fpl)>>,
 }
 
-/// A kept session, and the password FPL last refused, each with the username it
-/// went with: a running server sees the sign-in the user does next.
+/// The extension's kept session, with the username it went with: a running server sees
+/// the sign-in the user does next. What came of a password's last try is in the vault
+/// ([`environment`]), so a refusal outlives the server.
 struct SignIn<S> {
     session: Option<(String, S)>,
-    /// Not sent again, so a server left running after a password change cannot
-    /// lock the account by retrying it: the next call that finds a different
-    /// password tries that. Only a refusal lands here; FPL being down does not.
-    refused: Option<(String, Secret)>,
 }
 
 impl<S> Default for SignIn<S> {
     fn default() -> Self {
-        Self {
-            session: None,
-            refused: None,
-        }
+        Self { session: None }
     }
 }
 
@@ -166,6 +167,8 @@ impl<S> SignIn<S> {
     /// more when FPL says the session has lapsed.
     fn read<T>(
         &mut self,
+        kept: &impl Kept,
+        now: u64,
         username: &str,
         password: impl Fn() -> Result<Secret, AppError>,
         login: impl Fn(&Secret) -> Result<S, Unsigned>,
@@ -173,7 +176,7 @@ impl<S> SignIn<S> {
     ) -> Result<T, AppError> {
         let current = |kept: &Option<(String, S)>| matches!(kept, Some((u, _)) if u == username);
         if !current(&self.session) {
-            self.sign_in(username, &password, &login)?;
+            self.sign_in(kept, now, username, &password, &login)?;
         }
         let session = |kept: &Option<(String, S)>| -> Result<T, AppError> {
             let (_, session) = kept.as_ref().expect("signed in above");
@@ -182,7 +185,7 @@ impl<S> SignIn<S> {
         match session(&self.session) {
             Err(AppError::Auth(_)) => {
                 self.session = None;
-                self.sign_in(username, &password, &login)?;
+                self.sign_in(kept, now, username, &password, &login)?;
                 session(&self.session)
             }
             other => other,
@@ -191,35 +194,18 @@ impl<S> SignIn<S> {
 
     fn sign_in(
         &mut self,
+        kept: &impl Kept,
+        now: u64,
         username: &str,
         password: &impl Fn() -> Result<Secret, AppError>,
         login: &impl Fn(&Secret) -> Result<S, Unsigned>,
     ) -> Result<(), AppError> {
         let password = password()?;
-        let refused = self.refused.as_ref();
-        if refused.is_some_and(|(u, r)| u == username && r.expose() == password.expose()) {
-            return Err(AppError::Auth(
-                "FPL did not take this password on an earlier call, so it is not sent again \
-                 while this server runs"
-                    .into(),
-            ));
-        }
         // A session for another username must not outlive a failed switch.
         self.session = None;
-        match login(&password) {
-            Ok(session) => {
-                self.session = Some((username.to_string(), session));
-                self.refused = None;
-                Ok(())
-            }
-            Err(Unsigned { error, why }) => {
-                // An answer that said anything of the password; an outage says nothing.
-                if why.is_some() {
-                    self.refused = Some((username.to_string(), password));
-                }
-                Err(error)
-            }
-        }
+        let session = environment::send(kept, username, &password, now, login)?;
+        self.session = Some((username.to_string(), session));
+        Ok(())
     }
 }
 
@@ -237,16 +223,19 @@ impl LivePortal {
         let pinned = match &self.login {
             Login::Profile(pinned) => pinned,
             Login::Environment(username) => {
+                let store = Store::open()?;
                 return self
                     .state
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .read(
+                        &store,
+                        crate::account::now(),
                         username,
                         || resolve_password(PASSWORD_ENV),
                         |password| Fpl::login(username, password),
                         op,
-                    )
+                    );
             }
         };
         let cfg = Config::load()?;

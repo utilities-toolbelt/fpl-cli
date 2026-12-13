@@ -13,9 +13,16 @@
 - `$FPL_USERNAME` and `$FPL_ACCOUNT` are no longer read by the commands, and `--username`
   is a flag of `auth login` alone. The profile's settings hold both.
 - `auth logout` sends nothing to FPL, and removes the profile's password; `--forget` also
-  removes the `mcp --http` token. The config, which holds the profiles, stays.
+  removes the `mcp --http` token. **`--forget` no longer clears the username and account
+  from the config**, which holds the profiles: `profiles remove <NAME>` takes a profile's
+  settings with it.
 - `fpl mcp` takes `--profile`. Without it, and only while no profile exists, it uses
-  `$FPL_USERNAME`/`$FPL_PASSWORD`, the Claude Desktop extension's.
+  `$FPL_USERNAME`/`$FPL_PASSWORD`, the Claude Desktop extension's. What came of that
+  password's last try is kept in the vault, so a refused one is not sent again after a
+  restart either; `auth status` and `auth retry` without `--profile` show and clear it.
+- `config show` prints the whole config, every profile's settings included;
+  `config show --profile <NAME>` prints that profile's username and active account.
+- `fpl info` has `mcp_environment_login` while `fpl mcp` would use the extension's login.
 
 **The stored password**
 

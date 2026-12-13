@@ -88,7 +88,8 @@ Then pass `--profile home` everywhere. The password stays in its keychain item, 
 by its username, and the username and active account stay in `config.json`.
 `$FPL_USERNAME` and `$FPL_ACCOUNT` are no longer read by the commands, and `--username`
 is a flag of `auth login` alone. The profile's username cannot change: another login is
-another profile.
+another profile. `auth logout --forget` no longer clears the username and account from the
+config; `fpl profiles remove <NAME>` takes a profile's settings with it.
 
 **Going back**: install the earlier release. It finds the password and the config. Put
 `~/.config/fpl-cli/config.json.before-storage-names`, the config as it was before the
@@ -258,7 +259,17 @@ It asks for an fpl profile, or your FPL username and password, which Claude Desk
 keeps in its secure store. With the profile filled, it reads that profile's stored
 password (`fpl auth login --profile <NAME>` first). Left empty, it passes the username
 and password to the bundled `fpl` as `$FPL_USERNAME` and `$FPL_PASSWORD`, which it uses
-only while no fpl profile exists on the computer; `fpl info` names that login.
+only while no fpl profile exists on the computer. Then `fpl info` has the field
+`mcp_environment_login`, the username it acts for; it is absent otherwise.
+
+In that mode a password FPL refuses is not sent again, also after Claude Desktop
+restarts the extension: what came of its last try is kept in fpl's vault (`piekstra.fpl`
+/ `vault-key`, so the first tool call can raise a keychain dialog for the extension's
+`fpl`), with the username and a keyed hash of the password, never the password. A
+different username or password starts afresh. `fpl auth status` shows the record, and
+`fpl auth retry` lets the next tool call send the password once more. After a refusal,
+better adopt a profile: `fpl profiles adopt home`, then put `home` in the extension's
+profile field.
 
 Any other MCP client that launches a local server can run `fpl mcp`.
 

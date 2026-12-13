@@ -25,6 +25,10 @@ name = "sign_in"
 required-features = ["test-keys"]
 
 [dependencies]
+# The extension's login is recognised by a keyed hash of its password (environment.rs).
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.57.0", features = ["reqwest"] }

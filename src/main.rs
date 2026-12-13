@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod credentials;
 mod dates;
+mod environment;
 mod error;
 mod mcp;
 mod output;
@@ -33,11 +34,15 @@ fn run(cli: Cli) -> Result<(), AppError> {
     if let Command::Mcp(args) = &cli.command {
         return pk_cli_mcp::run(args, mcp::tools(&cli)?);
     }
-    let cfg = Config::load()?;
     let free = Ctx {
         cli: &cli,
         account: None,
     };
+    // A static document: it never fails on the config.
+    if let Command::Info = &cli.command {
+        return commands::info(&free);
+    }
+    let cfg = Config::load()?;
     let as_profile = |command: &dyn Fn(&Ctx) -> Result<(), AppError>| -> Result<(), AppError> {
         let name = cli.profile.require(&cfg.profiles, BIN)?;
         let store = credentials::Store::open()?;
@@ -66,6 +71,19 @@ fn run(cli: Cli) -> Result<(), AppError> {
                     &items,
                 )
                 .run(args, &common(&cli))
+        }
+        Command::Auth(cmd @ (cli::AuthCommand::Status { .. } | cli::AuthCommand::Retry(_)))
+            if cli
+                .profile
+                .profile
+                .as_deref()
+                .is_none_or(|p| p.trim().is_empty())
+                && cfg.profiles.is_empty() =>
+        {
+            match commands::auth::environment(&free, cmd)? {
+                Some(()) => Ok(()),
+                None => as_profile(&|ctx| commands::auth::run(ctx, cmd)),
+            }
         }
         Command::Auth(cmd) => as_profile(&|ctx| commands::auth::run(ctx, cmd)),
         Command::Profiles(cmd) => pk_cli_config::profile::command::run(
@@ -106,7 +124,7 @@ fn run(cli: Cli) -> Result<(), AppError> {
             clap_complete::generate(*shell, &mut Cli::command(), BIN, &mut std::io::stdout());
             Ok(())
         }
-        Command::Info => commands::info(&free),
+        Command::Info => unreachable!("served before the config is read"),
         Command::Mcp(_) => unreachable!("served before the context is built"),
     }
 }
