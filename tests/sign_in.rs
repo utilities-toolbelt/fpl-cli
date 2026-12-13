@@ -575,6 +575,24 @@ fn the_extension_password_is_not_sent_again_after_a_restart() {
     assert!(!environment_entry(&home).exists());
 }
 
+/// A profile made and removed again leaves the extension's refusal in place: the
+/// refused password is not sent by the next server either.
+#[test]
+fn a_profile_made_and_removed_leaves_the_extensions_refusal() {
+    let portal = Portal::start(Answer::Wrong);
+    let home = Home::before_profiles(&portal);
+    std::fs::remove_file(home.path("fpl-cli/config.json")).unwrap();
+    extension_call(&home);
+    assert_eq!(portal.sent(), 1);
+    home.fpl(&["profiles", "add", "home"]).success();
+    assert!(environment_entry(&home).exists(), "the refusal stays");
+    home.fpl(&["profiles", "remove", "home", "--force"])
+        .success();
+    let said = extension_call(&home);
+    assert!(said.contains("not sent again"), "{said}");
+    assert_eq!(portal.sent(), 1);
+}
+
 /// A record that does not read stops the extension's tool calls, as a profile's does,
 /// until `auth retry` removes it after asking.
 #[test]

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.6.1 — unreleased
+
+- The Claude Desktop extension's record of a refused `$FPL_PASSWORD` stays when the first profile
+  is added. Before, `profiles add` deleted it, and removing that profile again let the next tool
+  call send the refused password. A record that holds no refusal is still removed, as before.
+  `auth retry`, `auth reset` or other credentials in the extension remove one that does.
+
+
 ## v0.6.0 — 2026-12-13
 
 **Breaking**
