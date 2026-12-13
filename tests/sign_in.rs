@@ -602,3 +602,61 @@ fn a_damaged_extension_record_stops_the_tool_calls() {
     extension_call(&home);
     assert_eq!(portal.sent(), 2);
 }
+
+/// A server that started in the extension's mode sends nothing once a profile exists: the
+/// record of its refused password went with the first profile.
+#[test]
+fn a_running_extension_server_stops_once_a_profile_exists() {
+    let portal = Portal::start(Answer::Wrong);
+    let home = Home::before_profiles(&portal);
+    std::fs::remove_file(home.path("fpl-cli/config.json")).unwrap();
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "fpl_balance", "arguments": {}}}),
+    ];
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_fpl"))
+        .arg("mcp")
+        .env("HOME", home.dir.path())
+        .env("XDG_CONFIG_HOME", home.dir.path())
+        .env("FPL_TEST_KEYS", "1")
+        .env("FPL_TEST_PORTAL", &home.portal)
+        .env("FPL_USERNAME", "ext@example.com")
+        .env("FPL_PASSWORD", "dummy-ext")
+        .env_remove("FPL_ACCOUNT")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(server.stdout.take().unwrap()));
+    let mut answer = |id: u64| loop {
+        let line = lines.next().unwrap().unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        if v["id"] == id {
+            return v;
+        }
+    };
+    for r in &requests {
+        writeln!(stdin, "{r}").unwrap();
+    }
+    answer(2);
+    assert_eq!(portal.sent(), 1);
+    home.fpl(&["profiles", "add", "home"]).success();
+    let call = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "fpl_balance", "arguments": {}}});
+    writeln!(stdin, "{call}").unwrap();
+    let v = answer(3);
+    let text = v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains("home"), "{v}");
+    assert_eq!(portal.sent(), 1, "the refused password went out again");
+    drop(stdin);
+    let _ = server.kill();
+    let _ = server.wait();
+}

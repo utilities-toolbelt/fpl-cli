@@ -43,8 +43,18 @@ impl ProfileHost for Host<'_> {
         )?;
         // Not under the refresh lock: `remove_data` runs this while it holds it. A server
         // writing the record meanwhile leaves one more unused entry, nothing more.
-        if !Config::load()?.profiles.is_empty() && self.store.vault.contains(ENVIRONMENT)? {
-            self.store.vault.delete(ENVIRONMENT)?;
+        // After the config was written, so best effort: the next profile change tries again.
+        let unused = || -> Result<(), CliError> {
+            if !Config::load()?.profiles.is_empty() && self.store.vault.contains(ENVIRONMENT)? {
+                self.store.vault.delete(ENVIRONMENT)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = unused() {
+            eprintln!(
+                "warning: the Claude Desktop extension's record ({ENVIRONMENT}), unused now, was \
+                 not removed: {e}; the next profile change tries again"
+            );
         }
         Ok(())
     }

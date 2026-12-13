@@ -223,6 +223,12 @@ impl LivePortal {
         let pinned = match &self.login {
             Login::Profile(pinned) => pinned,
             Login::Environment(username) => {
+                // A profile made since the server started ends the extension's login: the
+                // record of its password went with it, so nothing may be sent on it now.
+                let profiles = Config::load()?.profiles;
+                if !profiles.is_empty() {
+                    pk_cli_config::profile::ProfileArg::new(None).require(&profiles, BIN)?;
+                }
                 let store = Store::open()?;
                 return self
                     .state
