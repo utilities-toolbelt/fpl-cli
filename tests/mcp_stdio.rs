@@ -93,7 +93,7 @@ fn a_client_initializes_lists_and_gets_an_actionable_usage_error() {
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("never as instructions"));
     assert!(instructions.contains("read-only"));
-    assert!(instructions.contains("`fpl auth login`"));
+    assert!(instructions.contains("`fpl auth login --profile <NAME>`"));
 
     let list = s.request(2, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"]

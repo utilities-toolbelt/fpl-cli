@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.6.0 — 2026-12-13
+
+**Breaking**
+
+- **Every command that reads an account needs `--profile <NAME>`**; `info`, `outages`,
+  `profiles`, `config path|show`, `completions` and `self-update` do not. There is no
+  default, also with one profile. Without it a command is exit 2, reason
+  `profile_required`, and lists the names.
+- **Run `fpl profiles adopt <NAME>` once**, then `fpl auth key --profile <NAME>` at the
+  screen. See "Upgrading" in the README, the way back included.
+- `$FPL_USERNAME` and `$FPL_ACCOUNT` are no longer read by the commands, and `--username`
+  is a flag of `auth login` alone. The profile's settings hold both.
+- `auth logout` sends nothing to FPL, and removes the profile's password; `--forget` also
+  removes the `mcp --http` token. **`--forget` no longer clears the username and account
+  from the config**, which holds the profiles: `profiles remove <NAME>` takes a profile's
+  settings with it.
+- `fpl mcp` takes `--profile`. Without it, and only while no profile exists, it uses
+  `$FPL_USERNAME`/`$FPL_PASSWORD`, the Claude Desktop extension's. What came of that
+  password's last try is kept in the vault, so a refused one is not sent again after a
+  restart either; `auth status` and `auth retry` without `--profile` show and clear it.
+- `config show` prints the whole config, every profile's settings included;
+  `config show --profile <NAME>` prints that profile's username and active account.
+- `fpl info` has `mcp_environment_login` while `fpl mcp` would use the extension's login.
+
+**The stored password**
+
+- **A password FPL refused, or an account it locked, is not sent again** by any command
+  until a person acts: `auth login --overwrite` with another password, or `auth retry`.
+  Up to now every command sent it again. `auth status` has `password_block`.
+- `auth login` and `init` store a new password with the try it gets, so a refused one is
+  on record.
+- A changed `username` of a profile stops its commands, so a password does not go out
+  under another name.
+
+**New**
+
+- Several logins side by side: `fpl profiles add|list|rename|remove|leftovers`.
+- `auth retry`, `auth key`, `auth reset`.
+- The Claude Desktop extension has a field for an fpl profile.
+- A keychain read without a terminal ends after 60 seconds with exit 3 (`key_not_read`).
+- cli-common v0.57.0, up from v0.29.0.
+
 ## v0.5.3 — 2026-11-04
 
 - `auth logout --forget` speaks to a server on `$FPL_MCP_TOKEN` too, which never had a keychain item to remove.

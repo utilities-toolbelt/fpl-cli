@@ -1,11 +1,10 @@
 //! `fpl config` — the piekstra-cli/1 standard `config path|show|set|unset`
-//! surface over the non-secret settings (`username`, `account`). The password
-//! is deliberately not a config key — it lives in the OS keychain
-//! (`fpl set-credential`).
+//! surface over a profile's non-secret settings (`username`, `account`). The password
+//! is deliberately not a config key (`fpl auth login`).
 
 use crate::cli::ConfigCommand;
 use crate::commands::Ctx;
-use crate::config::Config;
+use crate::config::{Config, Settings};
 use crate::error::AppError;
 use crate::output;
 
@@ -16,26 +15,56 @@ pub fn run(ctx: &Ctx, cmd: &ConfigCommand) -> Result<(), AppError> {
             Ok(())
         }
         ConfigCommand::Show => {
-            let v = serde_json::to_value(Config::load()?).unwrap_or_default();
+            let cfg = Config::load()?;
+            let v = match ctx
+                .cli
+                .profile
+                .profile
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+            {
+                // The profile's effective settings, as the commands read them.
+                Some(_) => {
+                    let name = ctx.cli.profile.require(&cfg.profiles, crate::BIN)?;
+                    let stored = cfg.profiles.stored(&name)?;
+                    serde_json::json!({
+                        "profile": name.as_str(),
+                        "username": cfg.username(&stored)?,
+                        "account": cfg.account(&stored)?,
+                    })
+                }
+                None => serde_json::to_value(&cfg).unwrap_or_default(),
+            };
             output::emit(ctx.cli.json, &v, output::render);
             Ok(())
         }
-        ConfigCommand::Set { key, value } => set(key, Some(value)),
-        ConfigCommand::Unset { key } => set(key, None),
+        ConfigCommand::Set { key, value } => set(ctx, key, Some(value)),
+        ConfigCommand::Unset { key } => set(ctx, key, None),
     }
 }
 
-/// Set (or, with `value: None`, clear) one config key and persist the file.
-/// Loads the on-disk config so transient CLI overrides aren't written back.
-fn set(key: &str, value: Option<&str>) -> Result<(), AppError> {
-    let mut cfg = Config::load()?;
-    apply_key(&mut cfg, key, value)?;
-    cfg.save()
+/// Set (or, with `value: None`, clear) a key of the profile's settings, in one locked
+/// write. The profile that adopted the password from before profiles keeps the username
+/// it is stored under: another login is another profile.
+fn set(ctx: &Ctx, key: &str, value: Option<&str>) -> Result<(), AppError> {
+    let profile = ctx.account().profile.clone();
+    crate::config::store().update(|cfg: &mut Config| {
+        let mut settings: Settings = cfg.profiles.settings(profile.name())?;
+        apply_key(&mut settings, key, value)?;
+        if key == "username" && profile.legacy_credential().is_some() {
+            return Err(AppError::Usage(format!(
+                "profile `{}` is the login whose password is stored under that username; \
+                 another login is another profile (`fpl profiles add <NAME>`)",
+                profile.name()
+            )));
+        }
+        cfg.profiles.set_settings(profile.name(), &settings)
+    })
 }
 
-/// Apply one key/value to a [`Config`] in memory, validating the key. Pure
+/// Apply one key/value to a profile's [`Settings`] in memory, validating the key. Pure
 /// (no IO) so it's unit-testable.
-fn apply_key(cfg: &mut Config, key: &str, value: Option<&str>) -> Result<(), AppError> {
+fn apply_key(cfg: &mut Settings, key: &str, value: Option<&str>) -> Result<(), AppError> {
     match key {
         "username" => cfg.username = value.map(String::from),
         "account" => cfg.account = value.map(String::from),
@@ -54,7 +83,7 @@ mod tests {
 
     #[test]
     fn apply_key_sets_clears_and_validates() {
-        let mut cfg = Config::default();
+        let mut cfg = Settings::default();
 
         apply_key(&mut cfg, "username", Some("me@example.com")).unwrap();
         assert_eq!(cfg.username.as_deref(), Some("me@example.com"));

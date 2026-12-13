@@ -1,14 +1,20 @@
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+pub use pk_cli_auth::password_guard::RetryArgs;
+pub use pk_cli_auth::reset::ResetArgs;
+pub use pk_cli_auth::KeyArgs;
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::ProfileArg;
 pub use pk_cli_selfupdate::SelfUpdateArgs;
 pub use pk_cli_utility::RangeArgs;
 
 /// Manage your Florida Power & Light (FPL) account from the command line.
 ///
 /// FPL publishes no official API; this talks to the same www.fpl.com JSON
-/// services the website and mobile app use. Your password lives only in the OS
-/// keychain — set it up with `fpl init` (or `fpl set-credential`), which read
-/// the secret from stdin or an env var, never a flag.
+/// services the website and mobile app use. Each FPL login is a profile, and every
+/// command that reads an account names one with `--profile <NAME>`. Its password is
+/// kept in the OS keychain, or encrypted under a key held there; it comes in from
+/// stdin or an env var, never a flag.
 ///
 /// Output is human- and agent-friendly text by default; resource reads render
 /// key/value blocks and pipe-delimited tables. For a raw JSON payload (handy
@@ -20,13 +26,12 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Account number to act on. Overrides the active account and $FPL_ACCOUNT.
-    #[arg(short = 'a', long, global = true, env = "FPL_ACCOUNT")]
+    /// Account number to act on. Overrides the profile's active account.
+    #[arg(short = 'a', long, global = true)]
     pub account: Option<String>,
 
-    /// FPL login (email). Falls back to config, then $FPL_USERNAME.
-    #[arg(long, global = true, env = "FPL_USERNAME")]
-    pub username: Option<String>,
+    #[command(flatten)]
+    pub profile: ProfileArg,
 
     /// Extra diagnostics on stderr (never secrets).
     #[arg(short, long, global = true)]
@@ -46,13 +51,14 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// First-time setup: verify credentials and store them in the keychain.
+    /// First-time setup: the same as `fpl auth login`.
     ///
     /// Flag-driven and fully scriptable. Supply the password via
     /// `--password-stdin` or `--password-from-env`; there is no password flag.
     Init(InitArgs),
 
-    /// Write a single credential to the keychain (rotation / headless setup).
+    /// Store the profile's password without signing in (rotation / headless setup): in its
+    /// keychain item for the adopted profile, in the vault for any other.
     ///
     /// Reads the secret from `--stdin` or `--from-env <VAR>` (exactly one).
     /// Refuses to replace an existing entry unless `--overwrite` is given.
@@ -62,7 +68,11 @@ pub enum Command {
     #[command(subcommand)]
     Auth(AuthCommand),
 
-    /// Non-secret settings: default username and active account.
+    /// The profiles, one for each FPL login: list, add, rename, remove, adopt.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
+
+    /// Non-secret settings: each profile's username and active account, with `--profile`.
     #[command(subcommand)]
     Config(ConfigCommand),
 
@@ -153,6 +163,9 @@ pub enum Command {
 
 #[derive(Args, Debug)]
 pub struct InitArgs {
+    /// The FPL login (email), for a profile that has none yet.
+    #[arg(long, value_name = "EMAIL")]
+    pub username: Option<String>,
     /// Read the password from stdin (one line).
     #[arg(long)]
     pub password_stdin: bool,
@@ -191,7 +204,7 @@ pub struct SetCredentialArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum AuthCommand {
-    /// Verify credentials and store them in the keychain (same as `fpl init`).
+    /// Store a password with the try it gets, for `--profile` (also `fpl init`).
     Login(InitArgs),
     /// Write a single credential to the keychain (rotation / headless setup).
     SetCredential(SetCredentialArgs),
@@ -201,22 +214,36 @@ pub enum AuthCommand {
         #[arg(long)]
         json: bool,
     },
-    /// End the FPL session and remove the stored password.
+    /// Remove the profile's stored password. Nothing is sent to FPL, which keeps no
+    /// session. The profile stays.
     Logout {
-        /// Also clear the saved username/account from config and remove the `mcp --http` connector
-        /// token. A running server keeps the token it started with.
+        /// Also remove the `mcp --http` connector token. A running server keeps the token
+        /// it started with.
         #[arg(long)]
         forget: bool,
     },
+    /// Send the stored password once more, after a try that did not sign in stopped every
+    /// command from doing so (auth-retry/v1). Asks first. With nothing to retry it sends
+    /// nothing, and `signed_in` says only that a password is stored. Without `--profile`,
+    /// while no profile exists, it sends nothing either: it clears the Claude Desktop
+    /// extension's record (`cleared: true`), so that its next tool call sends once more.
+    Retry(RetryArgs),
+    /// Read every keychain item the profile's commands need, and say what the keychain did
+    /// (auth-key/v1). Run it at the screen after an update.
+    Key(KeyArgs),
+    /// Remove every entry of the vault and its key, of every profile (auth-reset/v1): for
+    /// a key that is lost. A password from before profiles stays in its item.
+    Reset(ResetArgs),
 }
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigCommand {
     /// Print the resolved config file path.
     Path,
-    /// Show the effective configuration.
+    /// Show the config: the whole file, every profile's settings included; with
+    /// `--profile`, that profile's username and active account.
     Show,
-    /// Set a config key: `username` or `account`.
+    /// Set a key of the profile's settings: `username` or `account`.
     Set { key: String, value: String },
     /// Remove a config key.
     Unset { key: String },

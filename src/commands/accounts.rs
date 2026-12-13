@@ -22,9 +22,12 @@ pub fn run(ctx: &Ctx, cmd: &AccountsCommand) -> Result<(), AppError> {
             );
         }
         AccountsCommand::Use { account_id } => {
-            let mut cfg = Config::load()?;
-            cfg.account = Some(account_id.clone());
-            cfg.save()?;
+            let profile = ctx.account().name();
+            crate::config::store().update(|cfg: &mut Config| {
+                let mut settings: crate::config::Settings = cfg.profiles.settings(profile)?;
+                settings.account = Some(account_id.clone());
+                cfg.profiles.set_settings(profile, &settings)
+            })?;
             if !ctx.cli.quiet {
                 eprintln!("active account set to {account_id}");
             }

@@ -24,9 +24,11 @@ Nothing here is guaranteed stable. FPL can change these at any time.
 1. **Login** — `GET /cs/customer/v1/registration/loginAndUseMigration?migrationToggle=Y&view=LoginMini`
    with HTTP **Basic** auth (`username:password`). On success (`200`), the
    response carries a **`jwttoken`** header and sets session cookies. On `401`,
-   the JSON body has a `messageCode` — `NOTVALIDUSER` or `FAILEDPASSWORD`.
+   the JSON body has a `messageCode` — `NOTVALIDUSER` or `FAILEDPASSWORD`, or a code
+   containing `LOCK` (an account FPL has locked; its exact code has not been seen).
 2. **Authenticated calls** — send the `jwttoken` header and reuse the cookie jar.
-3. **Logout** — `GET /cs/customer/v1/registration/logout`.
+3. **Logout** — `GET /cs/customer/v1/registration/logout`. fpl does not call this;
+   `fpl auth logout` only removes the stored password.
 
 Former **Gulf Power** accounts (Northwest Florida, "FL02") use an AWS Cognito
 SRP login against `cognito-idp.us-east-1.amazonaws.com` instead, and a separate

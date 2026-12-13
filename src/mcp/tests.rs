@@ -9,6 +9,7 @@ use pk_cli_mcp::conformance::{assert_conforms, assert_fits, call, definitions_si
 use serde_json::json;
 
 use super::*;
+use pk_cli_auth::password_guard::Why;
 
 fn fixture(raw: &str) -> Value {
     serde_json::from_str(raw).expect("fixture parses")
@@ -94,7 +95,7 @@ fn tools_over(
     default_account: Option<&str>,
 ) -> UtilityTools<FplSource<Fixtures>> {
     portal.default_account = default_account.map(str::to_string);
-    with_source(FplSource { portal }, false)
+    with_source(FplSource { portal }, false, None)
 }
 
 fn ok(t: &UtilityTools<FplSource<Fixtures>>, tool: &str, args: Value) -> Value {
@@ -307,7 +308,7 @@ fn a_password_in_the_environment_points_at_where_it_is_set() {
         }
     }
     let text = call(
-        &with_source(FplSource { portal: Refusing }, true),
+        &with_source(FplSource { portal: Refusing }, true, None),
         "fpl_usage",
         json!({}),
     )
@@ -319,34 +320,46 @@ fn a_password_in_the_environment_points_at_where_it_is_set() {
     assert!(!text.contains("fpl auth login"), "{text}");
 
     let text = call(
-        &with_source(FplSource { portal: Refusing }, false),
+        &with_source(FplSource { portal: Refusing }, false, None),
         "fpl_usage",
         json!({}),
     )
     .text()
     .to_string();
     assert!(!text.contains("fpl init"), "{text}");
-    assert!(text.contains("`fpl auth login`"), "{text}");
+    assert!(text.contains("`fpl auth login --profile <NAME>`"), "{text}")
 }
 
 mod sign_in {
     use std::cell::Cell;
 
     use super::*;
+    use crate::environment::tests::Memory;
+
+    const NOW: u64 = 1_800_000_000;
+    /// The shared rule's pause after a try whose outcome is unknown.
+    const PAUSE: u64 = 15 * 60;
 
     /// A login that counts its calls and answers as told.
     fn login_with<'a>(
         calls: &'a Cell<u32>,
-        answer: impl Fn(&str) -> Result<&'static str, AppError> + 'a,
-    ) -> impl Fn(&Secret) -> Result<&'static str, AppError> + 'a {
+        answer: impl Fn(&str) -> Result<&'static str, Unsigned> + 'a,
+    ) -> impl Fn(&Secret) -> Result<&'static str, Unsigned> + 'a {
         move |password| {
             calls.set(calls.get() + 1);
             answer(password.expose())
         }
     }
 
-    fn refuse(_: &str) -> Result<&'static str, AppError> {
-        Err(AppError::Auth("FPL rejected the password.".into()))
+    fn refuse(_: &str) -> Result<&'static str, Unsigned> {
+        Err(Unsigned::because(
+            Why::Refused,
+            AppError::Auth("FPL rejected the password.".into()),
+        ))
+    }
+
+    fn ok(_: &str) -> Result<&'static str, Unsigned> {
+        Ok("session")
     }
 
     fn stored(value: &'static str) -> impl Fn() -> Result<Secret, AppError> {
@@ -359,81 +372,138 @@ mod sign_in {
 
     #[test]
     fn a_refused_password_is_not_sent_again_and_a_different_one_is() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
         let login = login_with(&calls, refuse);
-        assert!(state.read("user", stored("old"), &login, read_ok).is_err());
+        assert!(state
+            .read(&kept, NOW, "user", stored("old"), &login, read_ok)
+            .is_err());
         let again = state
-            .read("user", stored("old"), &login, read_ok)
+            .read(&kept, NOW + 1, "user", stored("old"), &login, read_ok)
             .unwrap_err();
         assert_eq!(calls.get(), 1, "the refused password went out again");
+        assert_eq!(again.reason(), Some(pk_cli_core::Reason::PasswordRefused));
         assert!(again.to_string().contains("not sent again"), "{again}");
 
-        let login = login_with(&calls, |_| Ok("session"));
-        assert_eq!(
-            state.read("user", stored("new"), &login, read_ok).unwrap(),
-            7
-        );
+        let login = login_with(&calls, ok);
+        let read = state.read(&kept, NOW + 2, "user", stored("new"), &login, read_ok);
+        assert_eq!(read.unwrap(), 7);
+        assert_eq!(calls.get(), 2);
+    }
+
+    /// Claude Desktop starts a new server at each launch: the refusal is kept.
+    #[test]
+    fn a_refusal_outlives_the_server() {
+        let (calls, kept) = (Cell::new(0), Memory::default());
+        let login = login_with(&calls, refuse);
+        let mut first = SignIn::default();
+        assert!(first
+            .read(&kept, NOW, "user", stored("old"), &login, read_ok)
+            .is_err());
+        let mut restarted = SignIn::<&'static str>::default();
+        assert!(restarted
+            .read(&kept, NOW + 3600, "user", stored("old"), &login, read_ok)
+            .is_err());
+        assert_eq!(calls.get(), 1);
+    }
+
+    /// A send whose outcome is unknown follows the shared rule: once more after the pause.
+    #[test]
+    fn an_unknown_outcome_is_sent_once_more_after_the_pause() {
+        let (calls, kept) = (Cell::new(0), Memory::default());
+        let mut state = SignIn::default();
+        let lost = login_with(&calls, |_| {
+            Err(Unsigned::because(
+                Why::OutcomeUnknown,
+                AppError::Upstream("the connection was reset".into()),
+            ))
+        });
+        assert!(state
+            .read(&kept, NOW, "user", stored("p"), &lost, read_ok)
+            .is_err());
+        assert!(state
+            .read(&kept, NOW + 1, "user", stored("p"), &lost, read_ok)
+            .is_err());
+        assert_eq!(calls.get(), 1, "sent again before the pause");
+        let login = login_with(&calls, ok);
+        let read = state.read(&kept, NOW + PAUSE + 1, "user", stored("p"), &login, read_ok);
+        assert_eq!(read.unwrap(), 7);
         assert_eq!(calls.get(), 2);
     }
 
     #[test]
     fn the_same_password_under_a_new_username_is_sent_once() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
         let login = login_with(&calls, refuse);
-        assert!(state
-            .read("mistyped", stored("p"), &login, read_ok)
-            .is_err());
-        assert!(state
-            .read("mistyped", stored("p"), &login, read_ok)
-            .is_err());
+        for _ in 0..2 {
+            assert!(state
+                .read(&kept, NOW, "mistyped", stored("p"), &login, read_ok)
+                .is_err());
+        }
         assert_eq!(calls.get(), 1);
 
-        let login = login_with(&calls, |_| Ok("session"));
-        assert_eq!(
-            state.read("right", stored("p"), &login, read_ok).unwrap(),
-            7
-        );
+        let login = login_with(&calls, ok);
+        let read = state.read(&kept, NOW, "right", stored("p"), &login, read_ok);
+        assert_eq!(read.unwrap(), 7);
         assert_eq!(calls.get(), 2);
     }
 
     #[test]
     fn a_changed_username_does_not_reuse_the_kept_session() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let login = login_with(&calls, |_| Ok("session"));
-        state.read("first", stored("p"), &login, read_ok).unwrap();
-        state.read("first", stored("p"), &login, read_ok).unwrap();
+        let login = login_with(&calls, ok);
+        state
+            .read(&kept, NOW, "first", stored("p"), &login, read_ok)
+            .unwrap();
+        state
+            .read(&kept, NOW, "first", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 1);
-        state.read("second", stored("p"), &login, read_ok).unwrap();
+        state
+            .read(&kept, NOW, "second", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 2);
 
         // A switch that fails leaves no session of the old login behind.
         let login = login_with(&calls, refuse);
-        assert!(state.read("third", stored("p"), &login, read_ok).is_err());
-        let login = login_with(&calls, |_| Ok("session"));
-        state.read("second", stored("p"), &login, read_ok).unwrap();
+        assert!(state
+            .read(&kept, NOW, "third", stored("p"), &login, read_ok)
+            .is_err());
+        let login = login_with(&calls, ok);
+        state
+            .read(&kept, NOW, "second", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 4);
     }
 
     #[test]
     fn fpl_being_down_is_not_a_refusal() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let down = login_with(&calls, |_| Err(AppError::Upstream("HTTP 503".into())));
-        assert!(state.read("user", stored("same"), &down, read_ok).is_err());
-        assert!(state.read("user", stored("same"), &down, read_ok).is_err());
+        let down = login_with(&calls, |_| {
+            Err(Unsigned::untried(AppError::Upstream("HTTP 503".into())))
+        });
+        for _ in 0..2 {
+            assert!(state
+                .read(&kept, NOW, "user", stored("same"), &down, read_ok)
+                .is_err());
+        }
         assert_eq!(calls.get(), 2, "an outage must not stop the next try");
     }
 
     #[test]
     fn a_session_is_kept_and_signs_in_once_more_when_it_lapses() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let login = login_with(&calls, |_| Ok("session"));
-        state.read("user", stored("p"), &login, read_ok).unwrap();
-        state.read("user", stored("p"), &login, read_ok).unwrap();
+        let login = login_with(&calls, ok);
+        state
+            .read(&kept, NOW, "user", stored("p"), &login, read_ok)
+            .unwrap();
+        state
+            .read(&kept, NOW, "user", stored("p"), &login, read_ok)
+            .unwrap();
         assert_eq!(calls.get(), 1, "the session should have been kept");
 
         let reads = Cell::new(0);
@@ -445,28 +515,24 @@ mod sign_in {
                 Ok(7)
             }
         };
-        assert_eq!(
-            state
-                .read("user", stored("p"), &login, lapsed_once)
-                .unwrap(),
-            7
-        );
+        let read = state.read(&kept, NOW, "user", stored("p"), &login, lapsed_once);
+        assert_eq!(read.unwrap(), 7);
         assert_eq!(calls.get(), 2);
         assert_eq!(reads.get(), 2);
     }
 
     #[test]
     fn a_session_refused_twice_does_not_loop() {
-        let calls = Cell::new(0);
+        let (calls, kept) = (Cell::new(0), Memory::default());
         let mut state = SignIn::default();
-        let login = login_with(&calls, |_| Ok("session"));
+        let login = login_with(&calls, ok);
         let reads = Cell::new(0);
         let always_lapsed = |_: &&'static str| -> Result<u32, AppError> {
             reads.set(reads.get() + 1);
             Err(AppError::Auth("session expired".into()))
         };
         assert!(state
-            .read("user", stored("p"), &login, always_lapsed)
+            .read(&kept, NOW, "user", stored("p"), &login, always_lapsed)
             .is_err());
         assert_eq!(calls.get(), 2);
         assert_eq!(reads.get(), 2);
@@ -489,80 +555,35 @@ fn a_bad_argument_reaches_no_portal() {
     assert!(calls.borrow().is_empty());
 }
 
-/// A keychain that counts its reads and holds one password for any account.
-struct StubKeychain {
-    password: Option<&'static str>,
-    reads: std::cell::Cell<u32>,
-}
-
-impl StubKeychain {
-    fn holding(password: Option<&'static str>) -> Self {
-        Self {
-            password,
-            reads: std::cell::Cell::new(0),
-        }
+/// The extension's password comes from its variable alone: an empty or missing one is a
+/// credential problem, which no tool argument can fix.
+#[test]
+fn the_environment_password_is_the_only_one_read() {
+    std::env::set_var("FPL_TEST_PASSWORD_SET", "from-env");
+    assert_eq!(
+        resolve_password("FPL_TEST_PASSWORD_SET").unwrap().expose(),
+        "from-env"
+    );
+    std::env::set_var("FPL_TEST_PASSWORD_EMPTY", "");
+    for var in ["FPL_TEST_PASSWORD_EMPTY", "FPL_TEST_PASSWORD_UNSET"] {
+        let err = resolve_password(var).err().unwrap();
+        assert!(matches!(err, AppError::Auth(_)), "{err:?}");
+        assert!(err.to_string().contains(var), "{err}");
     }
 }
 
-impl KeychainRead for StubKeychain {
-    fn service(&self) -> &str {
-        "stub"
-    }
-
-    fn get(&self, _account: &str) -> Result<Option<Secret>, AppError> {
-        self.reads.set(self.reads.get() + 1);
-        Ok(self.password.map(Secret::new))
-    }
-}
-
-// Each test names its own variable: the tests share one process's environment.
-
+/// The server's first answer says whose login it acts for.
 #[test]
-fn the_environment_password_comes_before_the_keychain() {
-    const VAR: &str = "FPL_TEST_PASSWORD_SET";
-    std::env::set_var(VAR, "from-env");
-    let keychain = StubKeychain::holding(Some("stored"));
-    let password = resolve_password(&keychain, VAR, "user").unwrap();
-    assert_eq!(password.expose(), "from-env");
-    assert_eq!(keychain.reads.get(), 0);
-}
-
-#[test]
-fn an_empty_environment_password_is_an_error_not_a_keychain_read() {
-    const VAR: &str = "FPL_TEST_PASSWORD_EMPTY";
-    std::env::set_var(VAR, "");
-    let keychain = StubKeychain::holding(Some("stored"));
-    let err = resolve_password(&keychain, VAR, "user").err().unwrap();
-    assert!(err.to_string().contains(VAR), "{err}");
-    // A credential problem, which no tool argument can fix.
-    assert!(matches!(err, AppError::Auth(_)), "{err:?}");
-    assert_eq!(keychain.reads.get(), 0);
-}
-
-#[test]
-fn an_unset_environment_password_falls_to_the_keychain_and_nothing_stored_says_so() {
-    let var = "FPL_TEST_PASSWORD_UNSET";
-    let stored = resolve_password(&StubKeychain::holding(Some("stored")), var, "user").unwrap();
-    assert_eq!(stored.expose(), "stored");
-    let err = resolve_password(&StubKeychain::holding(None), var, "user")
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("no stored password"), "{err}");
-}
-
-#[test]
-fn the_flag_wins_over_the_config_and_no_username_is_an_auth_error() {
-    let never = || -> Result<Config, AppError> { panic!("the config was read") };
-    assert_eq!(username_from(Some("flag"), never).unwrap(), "flag");
-    let configured = || {
-        Ok(Config {
-            username: Some("configured".into()),
-            ..Config::default()
-        })
-    };
-    assert_eq!(username_from(None, configured).unwrap(), "configured");
-    let err = username_from(None, || Ok(Config::default())).unwrap_err();
-    assert!(matches!(err, AppError::Auth(_)), "{err:?}");
+fn the_instructions_name_the_login() {
+    let t = with_source(
+        FplSource {
+            portal: Fixtures::new(),
+        },
+        true,
+        Some("These tools act for the FPL login a@example.com.".into()),
+    );
+    let text = pk_cli_mcp::instructions(&t);
+    assert!(text.contains("a@example.com"), "{text}");
 }
 
 /// Every identity-bearing value in the fixtures is a placeholder.
