@@ -72,6 +72,19 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+impl Store {
+    /// The extension's record as the vault holds it: also one that does not read.
+    pub fn held(&self) -> Result<Held<Record>, CliError> {
+        self.vault.held_json::<Record>(ENTRY)
+    }
+
+    /// Remove the extension's record, under the lock every send holds. Whether there
+    /// was one.
+    pub fn clear_environment(&self) -> Result<bool, CliError> {
+        self.lock.hold(|| self.vault.delete(ENTRY))
+    }
+}
+
 /// Where the record is kept: the vault, or a test's memory.
 pub trait Kept {
     /// `f` under the lock every send of a password holds.
@@ -85,13 +98,22 @@ impl Kept for Store {
         self.lock.hold(f)
     }
 
+    /// A record that does not read is an error, as a profile's is: whether the password
+    /// may go out again is a person's to say, not a damaged file's.
     fn load(&self) -> Result<Option<Record>, CliError> {
-        match self.vault.held_json::<Record>(ENTRY)? {
-            Held::Nothing => Ok(None),
-            Held::Is(record) => Ok(Some(record)),
-            // A damaged record names no password: a new one starts.
-            Held::Lost(_) => Ok(None),
-        }
+        self.held()?.into_result().map_err(|e| {
+            CliError::Auth(format!(
+                "what came of the extension's last try could not be read, so its password is \
+                 not sent: {}",
+                e.message()
+            ))
+            .because(pk_cli_core::Reason::CredentialUnreadable)
+            .with_remedy(format!(
+                "`{BIN} auth retry` asks, then removes it so that the extension's next tool \
+                     call sends the password once more; `{BIN} auth reset` removes everything \
+                     fpl keeps"
+            ))
+        })
     }
 
     fn save(&self, record: &Record) -> Result<(), CliError> {

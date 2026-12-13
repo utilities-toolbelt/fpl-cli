@@ -224,7 +224,9 @@ pub enum AuthCommand {
     },
     /// Send the stored password once more, after a try that did not sign in stopped every
     /// command from doing so (auth-retry/v1). Asks first. With nothing to retry it sends
-    /// nothing, and `signed_in` says only that a password is stored.
+    /// nothing, and `signed_in` says only that a password is stored. Without `--profile`,
+    /// while no profile exists, it sends nothing either: it clears the Claude Desktop
+    /// extension's record (`cleared: true`), so that its next tool call sends once more.
     Retry(RetryArgs),
     /// Read every keychain item the profile's commands need, and say what the keychain did
     /// (auth-key/v1). Run it at the screen after an update.

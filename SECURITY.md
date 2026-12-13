@@ -68,8 +68,9 @@ all encrypted under the vault's key; never the password or a plain hash of it. S
 password FPL refused is not sent again, also after Claude Desktop restarts the server,
 until the username or password changes or `fpl auth retry` clears the record. Keeping
 that record reads the vault's key, so the first tool call can raise a keychain dialog
-for the extension's `fpl`. Once a profile exists the entry is unused, and `fpl profiles
-leftovers` lists it. With any profile there, `fpl mcp` without `--profile` is exit 2
+for the extension's `fpl`. A record that does not read stops the tool calls too, until
+`fpl auth retry` removes it after asking. The first `fpl profiles add` or `adopt` deletes
+the entry, which is unused from then on. With any profile there, `fpl mcp` without `--profile` is exit 2
 and lists them.
 
 The Claude Desktop extension (`.mcpb`) has a profile field, and holds the username and

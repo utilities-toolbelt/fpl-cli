@@ -481,6 +481,17 @@ fn the_extension_login_is_used_only_while_there_is_no_profile() {
         .success();
 }
 
+/// The vault file of the extension's record: entries are named by a hash of their name.
+fn environment_entry(home: &Home) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"pk-cli-vault/1\0")
+        .chain_update(b"environment-login")
+        .finalize();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    home.path("fpl/vault").join(format!("{hex}.pkv"))
+}
+
 /// One `fpl mcp` server in the extension's mode, as Claude Desktop starts one at each
 /// launch: it calls `fpl_balance` once and ends. The tool's text.
 fn extension_call(home: &Home) -> String {
@@ -532,22 +543,62 @@ fn the_extension_password_is_not_sent_again_after_a_restart() {
 
     let status = home.fpl(&["--json", "auth", "status"]).success();
     let v: Value = serde_json::from_slice(&status.get_output().stdout).unwrap();
-    assert_eq!(v["environment_login"]["username"], "ext@example.com");
-    assert_eq!(
-        v["environment_login"]["password_block"]["reason"],
-        "password_refused"
-    );
+    assert_eq!(v["schema"], "auth-status/v1", "{v}");
+    assert_eq!(v["username"], "ext@example.com");
+    assert_eq!(v["method"], "environment");
+    assert_eq!(v["authenticated"], false);
+    assert_eq!(v["password_block"]["reason"], "password_refused");
     let vault = std::fs::read_dir(home.path("fpl/vault")).unwrap();
     for entry in vault.flatten() {
         let text = std::fs::read(entry.path()).unwrap();
         assert!(!String::from_utf8_lossy(&text).contains("dummy-ext"));
     }
 
-    home.fpl(&["auth", "retry", "--force"]).success();
+    let retry = home.fpl(&["--json", "auth", "retry", "--force"]).success();
+    let v: Value = serde_json::from_slice(&retry.get_output().stdout).unwrap();
+    assert_eq!(
+        (&v["cleared"], &v["sent"]),
+        (&json!(true), &json!(false)),
+        "{v}"
+    );
+    assert_eq!(portal.sent(), 1, "the retry sends nothing itself");
     portal.answers(Answer::Session);
     extension_call(&home);
     assert_eq!(portal.sent(), 2);
     let status = home.fpl(&["--json", "auth", "status"]).success();
     let v: Value = serde_json::from_slice(&status.get_output().stdout).unwrap();
-    assert!(v["environment_login"]["password_block"].is_null(), "{v}");
+    assert_eq!(v["authenticated"], true, "{v}");
+    assert!(v.get("password_block").is_none(), "{v}");
+
+    // The first profile makes the record unused, and takes it.
+    home.fpl(&["profiles", "add", "home"]).success();
+    assert!(!environment_entry(&home).exists());
+}
+
+/// A record that does not read stops the extension's tool calls, as a profile's does,
+/// until `auth retry` removes it after asking.
+#[test]
+fn a_damaged_extension_record_stops_the_tool_calls() {
+    let portal = Portal::start(Answer::Wrong);
+    let home = Home::before_profiles(&portal);
+    std::fs::remove_file(home.path("fpl-cli/config.json")).unwrap();
+    extension_call(&home);
+    assert_eq!(portal.sent(), 1);
+    let entry = environment_entry(&home);
+    assert!(entry.exists());
+    std::fs::write(&entry, "damaged").unwrap();
+    portal.answers(Answer::Session);
+    let said = extension_call(&home);
+    assert_eq!(
+        portal.sent(),
+        1,
+        "a damaged record sent the password: {said}"
+    );
+    assert!(said.contains("auth retry"), "{said}");
+    home.fpl(&["auth", "status"]).failure();
+    let retry = home.fpl(&["--json", "auth", "retry", "--force"]).success();
+    let v: Value = serde_json::from_slice(&retry.get_output().stdout).unwrap();
+    assert_eq!(v["cleared"], true, "{v}");
+    extension_call(&home);
+    assert_eq!(portal.sent(), 2);
 }

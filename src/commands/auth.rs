@@ -340,43 +340,59 @@ fn retry(ctx: &Ctx, args: &RetryArgs) -> Result<(), AppError> {
 /// there is no such record, so the command asks for a profile as any other does.
 pub fn environment(ctx: &Ctx, cmd: &AuthCommand) -> Result<Option<()>, AppError> {
     use crate::environment::{self, Kept};
+    use pk_cli_auth::vault::Held;
     let store = crate::credentials::Store::open()?;
-    let Some(record) = store.load()? else {
-        return Ok(None);
-    };
-    let block = record.guard.record().cloned();
     match cmd {
         AuthCommand::Status { json } => {
-            let status = match &block {
-                Some(block) => serde_json::to_value(block.status())
-                    .map_err(|e| CliError::Other(format!("encoding the status: {e}")))?,
-                None => serde_json::Value::Null,
+            let Some(record) = store.load()? else {
+                return Ok(None);
             };
+            let now = crate::account::now();
+            let block = record.guard.record();
+            let usable = record.guard.blocked(now).is_none();
+            let mut st = AuthStatus::new(true, usable, AuthMethod::Password);
+            st.username = Some(record.username.clone());
             if *json || ctx.cli.json {
-                output::json(&json!({
-                    "profile": null,
-                    "environment_login": {
-                        "username": record.username,
-                        "password_block": status,
-                    },
-                }));
+                let mut v = st.to_json();
+                // The password is the extension's, in its settings: none is stored here.
+                v["method"] = json!("environment");
+                v["profile"] = serde_json::Value::Null;
+                if let Some(block) = block {
+                    v["password_block"] = serde_json::to_value(block.status())
+                        .map_err(|e| CliError::Other(format!("encoding the status: {e}")))?;
+                }
+                output::json(&v);
             } else {
                 println!(
                     "login: {} (the Claude Desktop extension's; no profile)",
                     record.username
                 );
             }
-            if let (Some(block), false) = (&block, ctx.cli.quiet) {
+            if let (Some(block), false) = (block, ctx.cli.quiet) {
                 eprintln!("{}", environment::blocked(&record.username, block));
             }
         }
         AuthCommand::Retry(args) => {
-            confirm::require_confirmable(
-                args.force,
-                stdin_is_tty(),
-                "let the extension send its password once more",
-            )?;
-            let Some(block) = block else {
+            let (asked, about) = match store.held()? {
+                Held::Nothing => return Ok(None),
+                Held::Is(record) => match record.guard.record() {
+                    Some(block) => (
+                        format!(
+                            "The extension's password for {} was sent on {} and FPL {}.",
+                            record.username,
+                            block.at,
+                            block.why.said()
+                        ),
+                        true,
+                    ),
+                    None => (String::new(), false),
+                },
+                Held::Lost(e) => (
+                    format!("What came of the extension's last try does not read ({e})."),
+                    true,
+                ),
+            };
+            if !about {
                 let done = RetryDone::nothing(false, None);
                 if ctx.cli.json {
                     output::json(&serde_json::to_value(&done).unwrap_or_default());
@@ -386,27 +402,30 @@ pub fn environment(ctx: &Ctx, cmd: &AuthCommand) -> Result<Option<()>, AppError>
                     );
                 }
                 return Ok(Some(()));
-            };
+            }
+            confirm::require_confirmable(
+                args.force,
+                stdin_is_tty(),
+                "clear the extension's record, so its next tool call sends the password once more",
+            )?;
             confirm::confirm(
                 args.force,
                 &format!(
-                    "The extension's password for {} was sent on {} and FPL {}. Let its next \
-                     tool call send it once more? Failed sign-ins can lock the account",
-                    record.username,
-                    block.at,
-                    block.why.said()
+                    "{asked} Clear that record, so that the extension's next tool call sends the \
+                     password once more? Nothing is sent now. Failed sign-ins can lock the account"
                 ),
             )?;
-            // The password is in the extension's settings: its next tool call sends it.
-            store
-                .lock
-                .hold(|| store.vault.delete(environment::ENTRY).map(drop))?;
+            store.clear_environment()?;
             if ctx.cli.json {
-                output::json(
-                    &serde_json::to_value(RetryDone::nothing(false, None)).unwrap_or_default(),
-                );
+                let mut v =
+                    serde_json::to_value(RetryDone::nothing(false, None)).unwrap_or_default();
+                v["cleared"] = json!(true);
+                output::json(&v);
             } else if !ctx.cli.quiet {
-                eprintln!("the extension's next tool call sends the password once more");
+                eprintln!(
+                    "cleared the extension's record; nothing was sent. Its next tool call sends \
+                     the password once more"
+                );
             }
         }
         _ => return Ok(None),

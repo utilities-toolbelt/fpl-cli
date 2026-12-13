@@ -65,10 +65,12 @@ nothing and are exit 3:
 | `password_refused` | store the password you use at fpl.com: `fpl auth login --overwrite --profile <NAME>` |
 | `account_locked` | unlock the account at fpl.com, then `fpl auth retry --profile <NAME>` |
 | `account_mismatch` | the profile's `username` was changed: store that username's password |
+| `password_outcome_unknown` | the password may have reached FPL and its answer was lost: the next command sends it once more after about 15 minutes, or `fpl auth retry --profile <NAME>` now |
 
 `fpl auth retry --profile <NAME>` sends the password once more after you confirm it
-(`--force` without a terminal). After a server error or no connection the next command
-tries again, so this makes a locked account less likely and does not rule it out. With
+(`--force` without a terminal). After a server error or no connection, where nothing
+reached FPL, the next command tries again at once; a lost answer is not tried again at
+once. So this makes a locked account less likely and does not rule it out. With
 `--json`, `auth status` has `password_block` while a try holds the password back, and
 `mismatch` while the stored password is of another username.
 
@@ -266,8 +268,13 @@ In that mode a password FPL refuses is not sent again, also after Claude Desktop
 restarts the extension: what came of its last try is kept in fpl's vault (`piekstra.fpl`
 / `vault-key`, so the first tool call can raise a keychain dialog for the extension's
 `fpl`), with the username and a keyed hash of the password, never the password. A
-different username or password starts afresh. `fpl auth status` shows the record, and
-`fpl auth retry` lets the next tool call send the password once more. After a refusal,
+different username or password starts afresh, and the same four reasons stop a tool call,
+`password_outcome_unknown` with its one more try after about 15 minutes. `fpl auth status`
+shows the record (`method: "environment"`). `fpl auth retry` sends nothing: it clears the
+record after asking (`cleared: true`), so the next tool call sends the password once more.
+A record that does not read stops the tool calls as well, until `fpl auth retry` removes
+it. The first `fpl profiles add` or `adopt` removes the record, which is unused from then
+on. After a refusal,
 better adopt a profile: `fpl profiles adopt home`, then put `home` in the extension's
 profile field.
 

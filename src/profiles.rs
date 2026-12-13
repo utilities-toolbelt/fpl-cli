@@ -8,6 +8,7 @@ use pk_cli_core::CliError;
 
 use crate::config::{self, Config};
 use crate::credentials::Store;
+use crate::environment::ENTRY as ENVIRONMENT;
 use crate::BIN;
 
 pub struct Host<'a> {
@@ -32,12 +33,20 @@ impl ProfileHost for Host<'_> {
         })
     }
 
+    /// Once a profile exists, the extension's login is no longer used (`fpl mcp` without
+    /// `--profile` then refuses), so what came of its last try goes.
     fn update(&self, change: Change<'_>) -> Result<(), CliError> {
         update_in(
             &config::store(),
             |cfg: &mut Config| &mut cfg.profiles,
             change,
-        )
+        )?;
+        // Not under the refresh lock: `remove_data` runs this while it holds it. A server
+        // writing the record meanwhile leaves one more unused entry, nothing more.
+        if !Config::load()?.profiles.is_empty() && self.store.vault.contains(ENVIRONMENT)? {
+            self.store.vault.delete(ENVIRONMENT)?;
+        }
+        Ok(())
     }
 
     /// By name, so it needs no key. The username and account from before profiles go
