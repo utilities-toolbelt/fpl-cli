@@ -8,7 +8,7 @@ watch outages — from a terminal, with stable exit codes and text output a pers
 FPL publishes no official public API. This is a polite client over the same
 `www.fpl.com` JSON services that FPL's own website and mobile app call. It
 follows a small set of ergonomics: a fixed **verb** command surface,
-**keychain** runtime secrets with stdin/env ingress, **text-first** output,
+**keychain** runtime secrets with stdin/env ingress, one **profile** per login, **text-first** output,
 and a stable exit-code contract. Endpoint mapping is in
 [`docs/api.md`](docs/api.md).
 
@@ -32,37 +32,81 @@ secret store).
 
 ## Getting started
 
-Set up once. Your password is read from stdin or an env var and stored only in
-the OS keychain — there is deliberately no password flag.
+Each FPL login is a profile, and every command that reads an account names one with
+`--profile <NAME>`. There is no default, also with one profile. The password is read
+from stdin or an env var, never a flag, and kept in the OS keychain, or in a vault
+encrypted under a key held there.
 
 ```sh
+$ fpl profiles add home
 # Interactive first-time setup (prompts, no echo):
-$ fpl init --username you@example.com
+$ fpl auth login --profile home --username you@example.com
 FPL password for you@example.com: ********
-stored credentials for you@example.com; active account 1234567890
+signed in as you@example.com; active account 1234567890
 
 # Or fully scriptable (headless / CI / 1Password):
-$ op read 'op://Private/FPL/password' | fpl init --username you@example.com --password-stdin
-$ FPL_PW=... fpl init --username you@example.com --password-from-env FPL_PW
+$ op read 'op://Private/FPL/password' | fpl auth login --profile home --username you@example.com --password-stdin
 
 # What's configured? (never prints the password)
-$ fpl auth status
-username: you@example.com
-account:  1234567890
-password: stored in keychain
+$ fpl auth status --profile home
 ```
 
-Rotate a stored password without re-running full setup:
+`fpl init` is another name for `fpl auth login`. A new password is stored with the try
+it gets: one FPL refuses is on record, and no command sends it again.
+
+### When the password is sent
+
+FPL keeps no session between commands, so each command that reads an account signs in
+once with the stored password. After a try that did not sign in, later commands send
+nothing and are exit 3:
+
+| `error.reason` | What to do |
+|---|---|
+| `password_refused` | store the password you use at fpl.com: `fpl auth login --overwrite --profile <NAME>` |
+| `account_locked` | unlock the account at fpl.com, then `fpl auth retry --profile <NAME>` |
+| `account_mismatch` | the profile's `username` was changed: store that username's password |
+| `password_outcome_unknown` | the password may have reached FPL and its answer was lost: the next command sends it once more after about 15 minutes, or `fpl auth retry --profile <NAME>` now |
+
+`fpl auth retry --profile <NAME>` sends the password once more after you confirm it
+(`--force` without a terminal). After a server error or no connection, where nothing
+reached FPL, the next command tries again at once; a lost answer is not tried again at
+once. So this makes a locked account less likely and does not rule it out. With
+`--json`, `auth status` has `password_block` while a try holds the password back, and
+`mismatch` while the stored password is of another username.
+
+`fpl auth logout --profile <NAME>` removes the stored password; nothing is sent to FPL.
+`fpl auth key --profile <NAME>` reads the keychain items the profile needs, so that a
+new build's dialogs are answered at the screen; without a terminal a keychain read ends
+after 60 seconds with exit 3 (`key_not_read`). Do not run the command again at once.
+
+### Upgrading from a release before 0.6.0
 
 ```sh
-op read 'op://Private/FPL/password' | fpl set-credential --stdin --overwrite
+$ fpl profiles adopt home       # once: the password and the username you have become `home`
+$ fpl auth key --profile home   # at the screen: answer each dialog with Always Allow
 ```
+
+Then pass `--profile home` everywhere. The password stays in its keychain item, named
+by its username, and the username and active account stay in `config.json`.
+`$FPL_USERNAME` and `$FPL_ACCOUNT` are no longer read by the commands, and `--username`
+is a flag of `auth login` alone. The profile's username cannot change: another login is
+another profile. `auth logout --forget` no longer clears the username and account from the
+config; `fpl profiles remove <NAME>` takes a profile's settings with it.
+
+**Going back**: install the earlier release. It finds the password and the config. Put
+`~/.config/fpl-cli/config.json.before-storage-names`, the config as it was before the
+first `profiles` command, in the place of `config.json`, since the earlier release
+drops the profiles when it writes the config; keep a copy of the current one first.
+If this release recorded that the password was refused and the earlier one stored
+another meanwhile, commands stay stopped after the next upgrade until
+`fpl auth retry --profile <NAME>` or `fpl auth login --overwrite --profile <NAME>`.
 
 ## Commands
 
 The surface is resource groups + fixed verbs (`list`, `get`, `use`, `create`).
 Most commands take an optional `[account-id]`; omit it to use the active account
-(set with `accounts use`, or the first account on your login).
+(set with `accounts use`, or the first account on your login). Every command
+below takes `--profile <NAME>`; the examples leave it out.
 
 ### At a glance
 
@@ -98,8 +142,8 @@ fpl config unset account
 fpl config path                   # where the config file lives
 ```
 
-The config file holds only non-secret preferences — the password lives in the
-OS keychain (`fpl init` / `fpl set-credential`).
+`config set|unset` changes the settings of `--profile`. The config file holds only
+non-secret preferences.
 
 ### Bills
 
@@ -201,10 +245,10 @@ Paths are relative to `https://www.fpl.com`, or pass a full `https://` URL
 your account. Payments come from FPL's 25 most recent ledger entries, the same
 window as `fpl payments list`.
 
-**Claude Code.** After `fpl auth login`:
+**Claude Code.** After `fpl auth login --profile home`:
 
 ```sh
-claude mcp add fpl -- fpl mcp
+claude mcp add fpl -- fpl mcp --profile home
 ```
 
 Or install the `fpl-cli` plugin from
@@ -213,8 +257,26 @@ command.
 
 **Claude Desktop.** Download `fpl-<version>.mcpb` from the
 [latest release](https://github.com/utilities-toolbelt/fpl-cli/releases/latest) and open it.
-It asks for your FPL username and password, keeps them in Claude Desktop's secure
-store, and passes them to the bundled `fpl` as `$FPL_USERNAME` and `$FPL_PASSWORD`.
+It asks for an fpl profile, or your FPL username and password, which Claude Desktop
+keeps in its secure store. With the profile filled, it reads that profile's stored
+password (`fpl auth login --profile <NAME>` first). Left empty, it passes the username
+and password to the bundled `fpl` as `$FPL_USERNAME` and `$FPL_PASSWORD`, which it uses
+only while no fpl profile exists on the computer. Then `fpl info` has the field
+`mcp_environment_login`, the username it acts for; it is absent otherwise.
+
+In that mode a password FPL refuses is not sent again, also after Claude Desktop
+restarts the extension: what came of its last try is kept in fpl's vault (`piekstra.fpl`
+/ `vault-key`, so the first tool call can raise a keychain dialog for the extension's
+`fpl`), with the username and a keyed hash of the password, never the password. A
+different username or password starts afresh, and the same four reasons stop a tool call,
+`password_outcome_unknown` with its one more try after about 15 minutes. `fpl auth status`
+shows the record (`method: "environment"`). `fpl auth retry` sends nothing: it clears the
+record after asking (`cleared: true`), so the next tool call sends the password once more.
+A record that does not read stops the tool calls as well, until `fpl auth retry` removes
+it. The first `fpl profiles add` or `adopt` removes the record, which is unused from then
+on. After a refusal,
+better adopt a profile: `fpl profiles adopt home`, then put `home` in the extension's
+profile field.
 
 Any other MCP client that launches a local server can run `fpl mcp`.
 
@@ -296,8 +358,8 @@ fpl api GET https://www.fplmaps.com/customer/outage/CountyOutages.json \
 
 | Flag | Meaning |
 |------|---------|
-| `-a, --account <number>` | Account to act on (else active account → first account) |
-| `--username <email>` | Login (else config → `$FPL_USERNAME`) |
+| `-a, --account <number>` | Account to act on (else the profile's active account → first account) |
+| `--profile <NAME>` | The login: required on every command that reads an account |
 | `-v, --verbose` | Extra diagnostics on stderr (never secrets) |
 | `-q, --quiet` | Suppress non-error stderr output |
 
@@ -305,13 +367,11 @@ fpl api GET https://www.fplmaps.com/customer/outage/CountyOutages.json \
 
 | Var | Purpose |
 |-----|---------|
-| `FPL_USERNAME` | Default login email |
-| `FPL_ACCOUNT` | Default account number |
-| `FPL_PASSWORD` | `fpl mcp` only: the password, read before the keychain |
+| `FPL_USERNAME`, `FPL_PASSWORD` | `fpl mcp` without `--profile` only, while no profile exists: the Claude Desktop extension's login |
 | `FPL_MCP_TOKEN` | `fpl mcp --http` only: the bearer token, read before the keychain |
 
-Every other command reads secrets only from the keychain — pass them to
-`init`/`set-credential` via `--password-from-env` / `--from-env` at setup time.
+Every other command reads the profile's stored password — pass a new one to
+`auth login`/`set-credential` via `--password-from-env` / `--from-env`.
 
 ### Exit codes
 
@@ -319,8 +379,8 @@ Every other command reads secrets only from the keychain — pass them to
 |------|---------|
 | `0` | Success |
 | `1` | Unexpected / keychain error |
-| `2` | Usage error (bad input, unconfirmed payment) |
-| `3` | Authentication required or rejected |
+| `2` | Usage error (bad input, a missing `--profile`, unconfirmed payment) |
+| `3` | Authentication required or rejected, or a keychain dialog not answered (`key_not_read`) |
 | `4` | Not found (unknown account, empty result) |
 | `5` | Network / upstream error |
 

@@ -15,15 +15,21 @@ We aim to acknowledge within a few days and coordinate a fix/disclosure with you
 `fpl-cli` authenticates to your real FPL account, so credential handling is the
 core security concern:
 
-- **Password storage.** Your FPL password lives only in the OS-native secret
-  store — macOS Keychain, Windows Credential Manager, or Linux Secret Service —
-  under the service name `piekstra.fpl` (a password stored by an older version
-  under `fpl-cli` moves there on first read by a command). At runtime commands
-  read the secret *only* from there; `fpl mcp` reads `$FPL_PASSWORD` first
-  ([The MCP server](#the-mcp-server)). It is never written to a config file, log,
-  or the command line.
-- **Ingress.** Getting the password into the keychain is a setup-time step:
-  `fpl init` / `fpl set-credential` read it from stdin (`--stdin` /
+- **Password storage.** Each profile's FPL password is in an owner-only file under
+  `~/.config/fpl/vault/`, encrypted with the key in the OS-native secret store (macOS
+  Keychain, Windows Credential Manager, or Linux Secret Service) under `piekstra.fpl` /
+  `vault-key`, beside the record of its last try. The profile that adopted the password
+  of a release before 0.6.0 keeps it in the item it was in, `piekstra.fpl` named by its
+  username (one under the older `fpl-cli` service moves there on first read). `fpl mcp`
+  without `--profile`, while no profile exists, uses `$FPL_PASSWORD`
+  ([The MCP server](#the-mcp-server)). It is never written to a config file, log, or the
+  command line.
+- **A refused password is not sent again.** What came of each try is kept beside the
+  password, so a password FPL refused, or an account it locked, stops every later command
+  until a person stores another password or confirms one more try (`fpl auth retry`).
+- **Ingress.** Getting the password into the store (keychain item or vault) is a
+  setup-time step: `fpl auth login` (also `fpl init`) / `fpl set-credential` read it
+  from stdin (`--stdin` /
   `--password-stdin`) or a named env var (`--from-env` / `--password-from-env`).
   There is deliberately **no `--password=<value>` flag** — flag values leak into
   `ps`, shell history, and pasted transcripts.
@@ -31,13 +37,14 @@ core security concern:
   `Debug`/`Display` output and is zeroized on drop. It is read only at the point
   of use.
 - **On disk.** `~/.config/fpl-cli/config.json` holds only non-secret preferences
-  (default username and active account number). No password, token, or cookie is
+  (each profile's username and active account number), and so does the copy
+  `config.json.before-storage-names` beside it, made by the first `profiles` command. No password, token, or cookie is
   persisted there.
 - **Over the network.** All requests go to `https://www.fpl.com` (and the public
   `fplmaps.com` outage feed) over TLS. The session JWT and cookies from login
   live in memory for the duration of a single command and are not saved.
 
-On Windows, whose Credential Manager holds 2,560 bytes per credential, a longer value is stored across several credentials with the suffix `.pk-split-` and read back whole. After a downgrade, run `fpl auth logout --forget --username <login>` from a current build: an older build's logout leaves the parts, and its `--forget` clears the name they are found by.
+On Windows, whose Credential Manager holds 2,560 bytes per credential, a longer value is stored across several credentials with the suffix `.pk-split-` and read back whole. After a downgrade, run `fpl auth logout --profile <NAME>` from a current build: an older build's logout leaves the parts, and its `--forget` clears the name they are found by.
 
 ## The MCP server
 
@@ -47,20 +54,29 @@ return goes to Claude on every path**, as part of your conversation: your balanc
 due date, bills, payments, electricity use, service address and, where a tool lists
 accounts or the detailed format is asked for, the account number.
 
-It signs in to fpl.com with the stored password, as every command does, and keeps the
-session in memory while it runs. A tool never prompts and never creates or changes a
-keychain item: a password under the legacy `fpl-cli` service is read where it is, and
-a missing or rejected password is an error asking the user to run `fpl auth login` in
-a terminal. While `$FPL_PASSWORD` is set, the keychain is not read, so the error asks
-the user to update the password where it is set instead. A password FPL has refused
-is not sent again by a running server, so a stale one cannot lock the account; the
-next call that finds a different password tries that. Starting the server again sends
-it once more.
+With `--profile <NAME>` it signs in with that profile's stored password, as every command
+does, keeps the session in memory while it runs, and keeps what came of each try beside
+the password: a refused one is not sent again, by this server or any command. A tool
+never prompts; a missing or refused password is an error asking the user to run
+`fpl auth login --profile <NAME>` in a terminal.
 
-The Claude Desktop extension (`.mcpb`) holds the username and password in Claude
-Desktop's secure store (`user_config`, the password `sensitive`) and passes them to
-its bundled binary as `$FPL_USERNAME` and `$FPL_PASSWORD`, so it reads no keychain
-item for them.
+Without `--profile`, and only while no profile exists, it uses `$FPL_USERNAME` and
+`$FPL_PASSWORD`. Its first answer, and `fpl info`, name that login. What came of the
+password's last try is kept in the vault entry `environment-login`: the username, an
+HMAC-SHA256 of the password under a random key kept in the same entry, and the record,
+all encrypted under the vault's key; never the password or a plain hash of it. So a
+password FPL refused is not sent again, also after Claude Desktop restarts the server,
+until the username or password changes or `fpl auth retry` clears the record. Keeping
+that record reads the vault's key, so the first tool call can raise a keychain dialog
+for the extension's `fpl`. A record that does not read stops the tool calls too, until
+`fpl auth retry` removes it after asking. The first `fpl profiles add` or `adopt` deletes
+the entry, which is unused from then on. With any profile there, `fpl mcp` without `--profile` is exit 2
+and lists them.
+
+The Claude Desktop extension (`.mcpb`) has a profile field, and holds the username and
+password in Claude Desktop's secure store (`user_config`, the password `sensitive`). It
+passes `--profile` with the field, empty when it is, and the username and password as
+`$FPL_USERNAME` and `$FPL_PASSWORD`.
 
 `fpl mcp --http --port <PORT>` serves the same tools over HTTP for the user's own
 Cloudflare Worker, which reaches it through the user's own Cloudflare Tunnel
@@ -79,7 +95,7 @@ password or an FPL session.
 Worker, on their way to Claude. Who holds what, and what a leaked token can do, is in the connector's
 [threat model](https://github.com/piekstra/cli-common/blob/main/connector/README.md#threat-model).
 
-`fpl auth logout` removes the password and does not touch `mcp-http-token` or stop `fpl
+`fpl auth logout --profile <NAME>` removes the password and does not touch `mcp-http-token` or stop `fpl
 mcp --http`. `fpl auth logout --forget` removes the token from the keychain too, and
 says so, but a running server keeps the token it started with. To revoke the connector's access, run `fpl mcp --new-token
 --overwrite` and restart the server (`launchctl kickstart -k gui/$(id -u)/com.piekstra.fpl-mcp-http`);

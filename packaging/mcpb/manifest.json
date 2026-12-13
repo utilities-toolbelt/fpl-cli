@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "fpl",
   "display_name": "FPL (fpl)",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "Read-only access to your own Florida Power & Light balance, bills, payments and electricity use, through the open-source fpl CLI.",
   "long_description": "Ask Claude about your FPL account: what you owe and when it is due, what past bills came to, which payments posted, and how much electricity each bill covered. Four read-only tools, fpl_balance, fpl_bills, fpl_payments and fpl_usage; nothing can make a payment or change your account. Your FPL username and password stay on your computer: Claude Desktop keeps them in its own secure store and passes them to the bundled fpl binary, which signs in to fpl.com directly. What the tools return (balance, bills, payments, usage, service address) goes to Claude as part of your conversation. Unofficial; not affiliated with Florida Power & Light.",
   "author": {
@@ -31,7 +31,9 @@
     "mcp_config": {
       "command": "${__dirname}/server/fpl",
       "args": [
-        "mcp"
+        "mcp",
+        "--profile",
+        "${user_config.profile}"
       ],
       "env": {
         "FPL_USERNAME": "${user_config.username}",
@@ -41,7 +43,9 @@
         "win32": {
           "command": "${__dirname}/server/fpl.exe",
           "args": [
-            "mcp"
+            "mcp",
+            "--profile",
+            "${user_config.profile}"
           ],
           "env": {
             "FPL_USERNAME": "${user_config.username}",
@@ -51,7 +55,9 @@
         "linux": {
           "command": "${__dirname}/server/linux/fpl",
           "args": [
-            "mcp"
+            "mcp",
+            "--profile",
+            "${user_config.profile}"
           ],
           "env": {
             "FPL_USERNAME": "${user_config.username}",
@@ -88,18 +94,25 @@
     ]
   },
   "user_config": {
+    "profile": {
+      "type": "string",
+      "title": "fpl profile",
+      "description": "The fpl profile to read, when the fpl command line on this computer has one (`fpl profiles list`). Then the username and password below are not used, and the profile's stored password is. Leave it empty to use them.",
+      "required": false,
+      "default": ""
+    },
     "username": {
       "type": "string",
       "title": "FPL username",
-      "description": "The email you sign in to fpl.com with.",
-      "required": true
+      "description": "The email you sign in to fpl.com with. Used while no fpl profile exists on this computer.",
+      "required": false
     },
     "password": {
       "type": "string",
       "title": "FPL password",
       "description": "The password you sign in to fpl.com with. Claude Desktop keeps it in its own secure store.",
       "sensitive": true,
-      "required": true
+      "required": false
     }
   }
 }

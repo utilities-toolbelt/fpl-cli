@@ -19,10 +19,26 @@ use pk_cli_core::transport::{require_secure_url, same_host_redirects, secure_red
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use pk_cli_auth::password_guard::{Unsigned, Why};
+use pk_cli_core::Reason;
+
 use crate::error::AppError;
 use crate::secrets::Secret;
 
 pub const API_HOST: &str = "https://www.fpl.com";
+
+/// Where the account's requests go: [`API_HOST`], or in a build for the tests (feature
+/// `test-keys`) a portal of their own that `FPL_TEST_PORTAL` names.
+fn api_host() -> String {
+    #[cfg(feature = "test-keys")]
+    if let Some(url) = std::env::var("FPL_TEST_PORTAL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    {
+        return url;
+    }
+    API_HOST.to_string()
+}
 
 /// Public, unauthenticated county-level outage feed behind fplmaps.com.
 pub const OUTAGE_COUNTY_URL: &str = "https://www.fplmaps.com/customer/outage/CountyOutages.json";
@@ -32,7 +48,6 @@ const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/53
 
 const LOGIN_PATH: &str =
     "/cs/customer/v1/registration/loginAndUseMigration?migrationToggle=Y&view=LoginMini";
-const LOGOUT_PATH: &str = "/cs/customer/v1/registration/logout";
 
 /// A logged-in FPL session.
 pub struct Fpl {
@@ -110,21 +125,33 @@ fn url_for(path: &str) -> Result<String, AppError> {
         require_secure_url(path)?;
         Ok(path.to_string())
     } else if let Some(rest) = path.strip_prefix('/') {
-        Ok(format!("{API_HOST}/{rest}"))
+        Ok(format!("{}/{rest}", api_host()))
     } else {
-        Ok(format!("{API_HOST}/{path}"))
+        Ok(format!("{}/{path}", api_host()))
     }
 }
 
 impl Fpl {
-    /// Authenticate with FPL and capture the session JWT + cookies.
-    pub fn login(username: &str, password: &Secret) -> Result<Fpl, AppError> {
-        let client = session_client()?;
+    /// Authenticate with FPL and capture the session JWT + cookies. One request with
+    /// the password; what an [`Unsigned`] says of it is kept by `send_password`, which
+    /// alone calls this ([`crate::account::Account`]).
+    pub fn login(username: &str, password: &Secret) -> Result<Fpl, Unsigned> {
+        let client = session_client().map_err(Unsigned::untried)?;
+        let url = url_for(LOGIN_PATH).map_err(Unsigned::untried)?;
         let resp = client
-            .get(url_for(LOGIN_PATH)?)
+            .get(url)
             .basic_auth(username, Some(password.expose()))
             .header("Accept", "application/json")
-            .send()?;
+            .send();
+        let resp = match resp {
+            Ok(resp) => resp,
+            // Nothing reached FPL.
+            Err(e) if e.is_connect() || e.is_builder() => return Err(Unsigned::untried(e.into())),
+            Err(e) => {
+                let e = AppError::from(e).because(Reason::PasswordOutcomeUnknown);
+                return Err(Unsigned::because(Why::OutcomeUnknown, e));
+            }
+        };
 
         let status = resp.status();
         if status.is_success() {
@@ -144,18 +171,30 @@ impl Fpl {
                 .get("messageCode")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let msg = match code {
-                "NOTVALIDUSER" => "FPL rejected the username (no such account).".to_string(),
-                "FAILEDPASSWORD" => "FPL rejected the password.".to_string(),
-                other if !other.is_empty() => format!("FPL login failed ({other})."),
-                _ => "FPL login failed (401).".to_string(),
+            let (why, msg) = match code {
+                "NOTVALIDUSER" => (
+                    Why::Refused,
+                    "FPL rejected the username (no such account).".to_string(),
+                ),
+                "FAILEDPASSWORD" => (Why::Refused, "FPL rejected the password.".to_string()),
+                // FPL's code for it has not been seen.
+                other if other.contains("LOCK") => (
+                    Why::Locked,
+                    format!("FPL says that the account is locked ({other})."),
+                ),
+                other if !other.is_empty() => {
+                    (Why::Refused, format!("FPL login failed ({other})."))
+                }
+                _ => (Why::Refused, "FPL login failed (401).".to_string()),
             };
-            return Err(AppError::Auth(format!(
-                "{msg} Re-run `fpl init` with the credentials you use at fpl.com."
-            )));
+            let e = AppError::Auth(msg).because(why.reason()).with_remedy(
+                "store the password you use at fpl.com with `fpl auth login --overwrite --profile \
+                 <NAME>`",
+            );
+            return Err(Unsigned::because(why, e));
         }
 
-        Err(login_failure(status.as_u16()))
+        Err(Unsigned::untried(login_failure(status.as_u16())))
     }
 
     fn auth_headers(
@@ -176,7 +215,7 @@ impl Fpl {
         let text = resp.text().unwrap_or_default();
         if matches!(status.as_u16(), 401 | 403) {
             return Err(AppError::Auth(format!(
-                "FPL returned {} for {path} — session expired. Run `fpl init` again.",
+                "FPL returned {} for {path} — session expired. Run the command again.",
                 status.as_u16()
             )));
         }
@@ -587,14 +626,6 @@ impl Fpl {
     }
 
     // ---- Session -----------------------------------------------------------
-
-    pub fn logout(&self) -> Result<(), AppError> {
-        // Best-effort; ignore the body.
-        let _ = self
-            .auth_headers(self.client.get(url_for(LOGOUT_PATH)?))
-            .send();
-        Ok(())
-    }
 }
 
 /// Fetch the public county outage feed (no auth required).

@@ -72,7 +72,11 @@ fn every_platform_passes_the_settings_as_the_variables_the_binary_reads() {
         configs.push(config["platform_overrides"][os].clone());
     }
     for c in &configs {
-        assert_eq!(c["args"], json!(["mcp"]), "{c}");
+        assert_eq!(
+            c["args"],
+            json!(["mcp", "--profile", "${user_config.profile}"]),
+            "{c}"
+        );
         assert!(
             c["command"]
                 .as_str()
@@ -90,5 +94,7 @@ fn every_platform_passes_the_settings_as_the_variables_the_binary_reads() {
         );
     }
     assert_eq!(m["user_config"]["password"]["sensitive"], true);
+    // Empty, the extension uses the username and password; filled, the profile.
+    assert_eq!(m["user_config"]["profile"]["default"], "");
     assert!(m["user_config"]["username"].get("sensitive").is_none());
 }

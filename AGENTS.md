@@ -38,13 +38,27 @@ before touching `src/client.rs`.
   `create`. Domain reads that name a precise FPL concept are allowed
   (`bills projected`, `accounts balance`). Don't coin a verb where a table verb
   fits; don't collapse `accounts list` to bare `accounts`.
-- **Secrets: keychain at runtime.** Commands read the password only from the OS
-  keychain. It gets there via `fpl init` / `fpl set-credential`, which ingest
-  from `--stdin` or `--from-env <VAR>` — **never a `--value`/`--password` flag**
-  (leaks to `ps`, history, transcripts). Credential replacement uses
-  `--overwrite`. `fpl mcp` alone reads `$FPL_PASSWORD` first, so a Claude Desktop
-  extension can pass it, and never writes the keychain. Wrap secrets in
-  `secrets::Secret`; never log or serialize one.
+- **Profiles.** Every command that reads an account takes `--profile <NAME>`; `main.rs`
+  requires it before the keychain is read. The adopted profile's password stays in the
+  keychain item named by its username (`piekstra.fpl`), its record of the last try in
+  the vault beside it; every other profile has one vault entry (`credentials.rs`). Its
+  username is fixed: another login is another profile.
+- **Every password goes through `Account::send`** (`account.rs`): under the refresh
+  lock, through `password_guard::send_password`. `Fpl::login` says with `Unsigned` what
+  FPL's answer says of the password. A refused or locked one is not sent again until a
+  person acts (`auth retry`, `auth login --overwrite`). `auth logout` sends nothing.
+- **The order of writes** for the adopted profile: another password is written item
+  first and record last; a try is recorded before anything else of it. `auth reset`
+  removes the adopted items with the vault, so no refused password outlives its record.
+- **Secrets** are kept in the keychain or in the vault encrypted under a key held there.
+  They come in from `--stdin` or `--from-env <VAR>` — **never a `--value`/`--password`
+  flag** (leaks to `ps`, history, transcripts). `fpl mcp` without `--profile`, while no
+  profile exists, uses `$FPL_USERNAME`/`$FPL_PASSWORD`, the Claude Desktop extension's.
+  Wrap secrets in `secrets::Secret`; never log or serialize one.
+- **Tests** run with the feature `test-keys` (`make test`): `FPL_TEST_KEYS` keeps the
+  keychain in files under the test's home, and `FPL_TEST_PORTAL` points the client at
+  `tests/sign_in.rs`'s portal on 127.0.0.1. `make smoke` checks that a plain build has
+  neither.
 - **Mutation safety.** `payments create` moves money — confirm by default, skip
   with `--force` (NOT `--yes`). A non-TTY run without `--force` fails with a hint.
 - **Output: text is primary.** Resource reads render `Key: value` blocks and
@@ -82,7 +96,7 @@ unit tests on the pure helpers and verify manually with `fpl api`.
 
 This CLI conforms to **piekstra-cli/1** — the shared surface spec in
 [piekstra/cli-common](https://github.com/piekstra/cli-common) (`DESIGN.md`),
-pinned at **v0.29.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
+pinned at **v0.57.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
 global `--json`, canonical DTOs (`auth-status/v1`, `self-update/v1`,
 `cli-info/v1`), and frozen exit codes 0–6. It also declares the **utility/v1
 domain profile** (SPEC v1.1 §1.8, crate `pk-cli-utility`) via `fpl info`:
