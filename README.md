@@ -273,8 +273,10 @@ different username or password starts afresh, and the same four reasons stop a t
 shows the record (`method: "environment"`). `fpl auth retry` sends nothing: it clears the
 record after asking (`cleared: true`), so the next tool call sends the password once more.
 A record that does not read stops the tool calls as well, until `fpl auth retry` removes
-it. The first `fpl profiles add` or `adopt` removes the record, which is unused from then
-on. After a refusal,
+it. The first `fpl profiles add` or `adopt` removes a record that holds no refusal, since it
+is unused from then on. One that holds a refusal stays, so removing that profile again does
+not let the refused password go out: `fpl auth retry`, `fpl auth reset` or new extension
+credentials remove it. After a refusal,
 better adopt a profile: `fpl profiles adopt home`, then put `home` in the extension's
 profile field.
 

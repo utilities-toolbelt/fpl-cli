@@ -70,7 +70,9 @@ until the username or password changes or `fpl auth retry` clears the record. Ke
 that record reads the vault's key, so the first tool call can raise a keychain dialog
 for the extension's `fpl`. A record that does not read stops the tool calls too, until
 `fpl auth retry` removes it after asking. The first `fpl profiles add` or `adopt` deletes
-the entry, which is unused from then on. With any profile there, `fpl mcp` without `--profile` is exit 2
+an entry that holds no refusal, which is unused from then on. One that holds a refusal
+stays, so removing that profile again does not re-arm the refused password, until `fpl auth
+retry`, `fpl auth reset` or new extension credentials remove it. With any profile there, `fpl mcp` without `--profile` is exit 2
 and lists them.
 
 The Claude Desktop extension (`.mcpb`) has a profile field, and holds the username and
