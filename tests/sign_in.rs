@@ -570,7 +570,7 @@ fn the_extension_password_is_not_sent_again_after_a_restart() {
     assert_eq!(v["authenticated"], true, "{v}");
     assert!(v.get("password_block").is_none(), "{v}");
 
-    // The first profile makes the record unused, and takes it.
+    // The first profile makes the record unused, and takes it: it holds no refusal now.
     home.fpl(&["profiles", "add", "home"]).success();
     assert!(!environment_entry(&home).exists());
 }
