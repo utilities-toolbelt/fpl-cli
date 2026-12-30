@@ -1,6 +1,12 @@
 # Changelog
 
-## v0.6.1 — unreleased
+## v0.6.2 — unreleased
+
+- Built on cli-common v0.60.0: `self-update` re-signs with the Apple Development identity when
+  the keychain has one, else `pk-cli-codesign`, and keeps the code identifier `fpl`. It used to
+  put every update back on `pk-cli-codesign`, so each update raised the keychain dialog again.
+
+## v0.6.1 — 2026-12-14
 
 - The Claude Desktop extension's record of a refused `$FPL_PASSWORD` stays when the first profile
   is added. Before, `profiles add` deleted it, and removing that profile again let the next tool

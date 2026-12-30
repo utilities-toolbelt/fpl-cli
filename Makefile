@@ -75,8 +75,9 @@ audit:
 verify: fmt-check lint test smoke
 	@echo "verify ok"
 
-# Debug build re-signed with the same stable pk-cli-codesign identity, so the
-# dev loop doesn't re-prompt either (see cli-common/scripts).
+# Debug build re-signed with the same stable identity (Apple Development when
+# the keychain has one, else pk-cli-codesign), so the dev loop doesn't
+# re-prompt either (see cli-common/scripts/dev-sign.sh).
 dev: SIGN_TARGET = target/debug/$(BIN)
 dev:
 	cargo build
