@@ -96,7 +96,7 @@ unit tests on the pure helpers and verify manually with `fpl api`.
 
 This CLI conforms to **piekstra-cli/1** — the shared surface spec in
 [piekstra/cli-common](https://github.com/piekstra/cli-common) (`DESIGN.md`),
-pinned at **v0.57.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
+pinned at **v0.60.0**: standard `auth` / `config` / `self-update` / `completions` / `info` commands,
 global `--json`, canonical DTOs (`auth-status/v1`, `self-update/v1`,
 `cli-info/v1`), and frozen exit codes 0–6. It also declares the **utility/v1
 domain profile** (SPEC v1.1 §1.8, crate `pk-cli-utility`) via `fpl info`:
@@ -116,6 +116,8 @@ commands emit `Paged` `<record>-list/v1` envelopes with `--limit`/`--since`/
 - **macOS dev signing.** Every plain `cargo build` — and every `cargo install`
   — gets a fresh ad-hoc code signature, so keychain "Always Allow" grants don't
   stick and every rebuild or reinstall re-prompts. One-time: run cli-common's
-  `scripts/setup-dev-signing.sh`. After that, both `make dev` and `make install`
-  re-sign with the stable `pk-cli-codesign` identity, so a single grant holds
-  across every future build and install.
+  `scripts/setup-dev-signing.sh`, or add an Apple Development certificate in
+  Xcode. After that, both `make dev` and `make install` re-sign with the Apple
+  Development identity when the keychain has one, else the self-signed
+  `pk-cli-codesign` identity, so a single grant holds across every future build
+  and install.
